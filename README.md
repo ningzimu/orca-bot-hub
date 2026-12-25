@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg"></a>
-  <img alt="Orca >= 1.4.291" src="https://img.shields.io/badge/Orca-%3E%3D1.4.291-1f6feb">
+  <img alt="Orca ≥ 1.4.291" src="https://img.shields.io/badge/Orca-%3E%3D1.4.291-1f6feb">
   <img alt="UI Languages: EN / zh-CN" src="https://img.shields.io/badge/UI-EN%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-0f766e">
 </p>
 
