@@ -117,8 +117,8 @@ All three views share one top bar with a machine filter, a scope switch (`All` /
 
 *(On Linux, replace `orca` below with `orca-ide`; on Windows, use `orca.exe`.)*
 
-### Option A: Orca Community Catalog
-Once listed, search for **Bot Hub for Orca** in Orca's plugin catalog, or install via CLI:
+### Option A: Orca Community Catalog *(Recommended)*
+Open **Orca → Settings → Plugins**, search for **Bot Hub for Orca** (also listed at [orca.dev/plugins/ningzimu/orca-bot-hub](https://orca.dev/plugins/ningzimu/orca-bot-hub)), and click install—or install via CLI:
 
 ```sh
 orca plugin install ningzimu.bot-hub --catalog community
@@ -138,12 +138,12 @@ cd orca-bot-hub
 orca plugin install .
 ```
 
-On first install, Orca shows the plugin's requested permissions and a confirmation fingerprint—follow the CLI prompt with `--approve <fingerprint>` to finish enabling it. To update or remove later:
+On first install, Orca asks you to approve the plugin's requested permissions (confirm directly in the UI dialog, or re-run the CLI command with `--approve <fingerprint>` as prompted). To check, update, or remove later:
 
 ```sh
 orca plugin list
-orca plugin update <plugin-key>
-orca plugin uninstall <plugin-key>
+orca plugin update ningzimu.bot-hub
+orca plugin uninstall ningzimu.bot-hub
 ```
 
 > [!NOTE]

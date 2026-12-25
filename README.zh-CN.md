@@ -117,8 +117,8 @@ https://github.com/user-attachments/assets/f534de96-1bfd-4842-92de-20c78ebeb5c1
 
 *（Linux 请将下方命令中的 `orca` 替换为 `orca-ide`，Windows 请使用 `orca.exe`。）*
 
-### 方式 A：通过 Orca 社区插件目录安装
-收录上线后，可在 Orca 社区插件目录搜索 **Bot Hub for Orca**，或通过 CLI 安装：
+### 方式 A：通过 Orca 社区插件市场安装 *（推荐）*
+打开 **Orca → Settings → Plugins**，直接搜索 **Bot Hub for Orca** 一键安装（插件详情页：[orca.dev/plugins/ningzimu/orca-bot-hub](https://orca.dev/plugins/ningzimu/orca-bot-hub)），或通过 CLI 安装：
 
 ```sh
 orca plugin install ningzimu.bot-hub --catalog community
@@ -138,12 +138,12 @@ cd orca-bot-hub
 orca plugin install .
 ```
 
-首次安装时，Orca 会提示你确认插件权限与校验指纹，按提示附带 `--approve <fingerprint>` 确认即可启用。日常更新或卸载：
+首次安装时，Orca 会提示你确认插件权限（在桌面端市场点击安装时直接于弹窗中批准即可；通过 CLI 安装时按提示附带 `--approve <fingerprint>` 确认）。日常查看、更新或卸载：
 
 ```sh
 orca plugin list
-orca plugin update <plugin-key>
-orca plugin uninstall <plugin-key>
+orca plugin update ningzimu.bot-hub
+orca plugin uninstall ningzimu.bot-hub
 ```
 
 > [!NOTE]
