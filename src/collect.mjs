@@ -456,6 +456,8 @@ function errorCode(error) {
 
 const warned = (page) => !!(page.truncated || page.warnings?.length);
 const incompleteSource = (page) => warned(page) || !!page.nextCursor;
+const paginationHint =
+  /^Showing \d+ of \d+ (?:Dispatches|[Ii]tems), newest first; more are on later pages\. Follow page\.nextCursor with --cursor\.$/;
 
 export function collector(
   call,
@@ -525,10 +527,17 @@ export function collector(
               throw cliError("cliWrong");
             if (!values.has(id)) values.set(id, row);
           }
-          partial ||= warned(page);
           cursor = page.nextCursor;
+          const continuing = typeof cursor === "string" && cursor.trim() !== "";
+          // Only the exact CLI hint is harmless when we follow its cursor.
+          let { warnings } = page;
+          if (continuing && Array.isArray(warnings))
+            warnings = warnings.filter(
+              (w) => typeof w !== "string" || !paginationHint.test(w),
+            );
+          partial ||= !!page.partial || warned({ ...page, warnings });
           if (cursor == null || cursor === "") break;
-          if (typeof cursor !== "string" || cursors.has(cursor)) {
+          if (!continuing || cursors.has(cursor)) {
             partial = true;
             break;
           }

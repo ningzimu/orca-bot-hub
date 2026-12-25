@@ -12,6 +12,13 @@ const empty = {
   workers: [],
 };
 
+const hints = {
+  workers:
+    "Showing 100 of 284 Dispatches, newest first; more are on later pages. Follow page.nextCursor with --cursor.",
+  items:
+    "Showing 50 of 125 items, newest first; more are on later pages. Follow page.nextCursor with --cursor.",
+};
+
 function pages(t, field, fault, timeout) {
   const calls = [];
   const row = (n) =>
@@ -28,17 +35,28 @@ function pages(t, field, fault, timeout) {
       if (args[1] !== (field === "items" ? "item" : "worker-list"))
         return empty;
       calls.push(args);
-      if (!args.at(-1).startsWith("--cursor="))
-        return {
+      if (!args.at(-1).startsWith("--cursor=")) {
+        const first = {
           [field]: Array.from({ length: 50 }, (_, i) => row(i + 1)),
           nextCursor: "123:50",
         };
+        if (fault && fault !== "warning" && fault !== "truncated")
+          first.warnings = [hints[field]];
+        if (fault === "mixed warnings")
+          first.warnings.push("Some records are unavailable");
+        if (fault === "embedded hint")
+          first.warnings = ["Read failed. " + hints[field]];
+        if (fault === "truncated with hint") first.truncated = true;
+        if (fault === "partial with hint") first.partial = true;
+        return first;
+      }
       if (fault === "throw") throw Error("page failed");
       if (fault === "timeout") return new Promise(() => {});
       return {
         [field]: [row(50), row(51)],
         ...(fault === "repeat" && { nextCursor: "123:50" }),
         ...(fault === "warning" && { warnings: ["incomplete"] }),
+        ...(fault === "last-page hint" && { warnings: [hints[field]] }),
         ...(fault === "truncated" && { truncated: true }),
       };
     },
@@ -56,6 +74,47 @@ function pages(t, field, fault, timeout) {
 }
 
 for (const field of ["items", "workers"]) {
+  test(field + " complete after two pagination hints", async (t) => {
+    const items = field === "items";
+    const size = items ? 50 : 100;
+    const total = items ? 125 : 284;
+    const calls = [];
+    const poll = collector(
+      async (_, args) => {
+        if (args[1] !== (items ? "item" : "worker-list")) return empty;
+        const cursor = args.find((arg) => arg.startsWith("--cursor="));
+        calls.push(cursor);
+        const offset = cursor ? Number(cursor.slice("--cursor=".length)) : 0;
+        const count = Math.min(size, total - offset);
+        const page = {
+          [field]: Array.from({ length: count }, (_, i) =>
+            items
+              ? { number: offset + i + 1, status: "working" }
+              : { dispatchId: "w" + (offset + i + 1), liveness: "live" },
+          ),
+        };
+        if (offset + count < total) {
+          page.nextCursor = String(offset + count);
+          page.warnings = [hints[field]];
+        }
+        return page;
+      },
+      (result) => result,
+    );
+    t.after(() => poll.dispose());
+    const result = await poll("local");
+    assert.deepEqual(calls, [
+      undefined,
+      "--cursor=" + size,
+      "--cursor=" + 2 * size,
+    ]);
+    assert.equal(result.rows.length, total);
+    assert.equal(result.rows.at(-1).id, items ? total : "w" + total);
+    assert.equal(result.partial, false);
+    assert.equal((await poll("local")).rows.length, total);
+    assert.equal(calls.length, items ? 3 : 6);
+  });
+
   test(
     "P1-05 " +
       field +
@@ -71,7 +130,18 @@ for (const field of ["items", "workers"]) {
       assert.equal(f.calls.length, field === "items" ? 2 : 4);
     },
   );
-  for (const fault of ["throw", "repeat", "warning", "truncated", "timeout"])
+  for (const fault of [
+    "throw",
+    "repeat",
+    "warning",
+    "truncated",
+    "timeout",
+    "mixed warnings",
+    "embedded hint",
+    "truncated with hint",
+    "partial with hint",
+    "last-page hint",
+  ])
     test(
       "P1-05 " + field + " partial page is never cached on " + fault,
       async (t) => {
@@ -99,6 +169,23 @@ for (const field of ["items", "workers"]) {
       },
     );
 }
+
+test("a hint without a usable cursor is still a warning", async (t) => {
+  for (const nextCursor of ["", "  ", 42]) {
+    let calls = 0;
+    const poll = collector(
+      async (_, args) => {
+        if (args[1] !== "worker-list") return empty;
+        calls++;
+        return { workers: [], warnings: [hints.workers], nextCursor };
+      },
+      (result) => result,
+    );
+    t.after(() => poll.dispose());
+    assert.equal((await poll("local")).partial, true);
+    assert.equal(calls, 1);
+  }
+});
 
 test("P2-01 four hung reads on A and B release their slots in time for C", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });

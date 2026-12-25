@@ -4,6 +4,11 @@ All notable changes to **Bot Hub for Orca** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-25
+
+### Fixed
+- Fixed a false “Local: Incomplete results” warning on machines with more than 100 worker dispatches. Bot Hub now ignores Orca’s standard pagination hint when following `nextCursor` and still reports incomplete reads.
+
 ## [0.1.0] - 2026-12-25
 
 Initial open-source release.
