@@ -1,0 +1,367 @@
+// Keep translations adjacent so changes to either language are easy to review.
+// The worker includes only the active dictionary in its HTML panel snapshots.
+const pairs = {
+  local: ["Local", "本机"],
+  bot: ["Bots", "Bot"],
+  oneBot: ["Bot", "Bot"],
+  projects: ["Projects", "项目"],
+  project: ["Project", "项目"],
+  all: ["All", "全部"],
+  scopeBots: ["Bots", "仅 Bot"],
+  scopeProjects: ["Projects", "仅项目"],
+  inbox: ["Inbox", "收件箱"],
+  sessions: ["Sessions", "会话树"],
+  courtyard: ["Courtyard", "庭院"],
+  refresh: ["Refresh", "刷新"],
+  views: ["Bot Hub views", "工作台视图"],
+  filterHost: ["Filter by machine", "按机器筛选"],
+  allHosts: ["All hosts", "全部机器"],
+  search: ["Search…", "搜索…"],
+  searchLabel: ["Search sessions", "搜索会话"],
+  stats: ["Matching sessions, filter by status", "当前范围统计，按状态筛选"],
+  loading: ["Connecting to Orca…", "正在连接 Orca…"],
+  connecting: ["Connecting", "连接中"],
+  cancel: ["Cancel", "取消"],
+  confirm: ["Close chats", "确认关闭"],
+  cleanupDetail: [
+    "History is kept. Orca skips active chats and chats with open items.",
+    "历史记录会保留，工作中或挂有待办的聊天会被 Orca 自动跳过。",
+  ],
+  empty: [
+    "Create a bot or open a project workspace to see it here.",
+    "创建 Bot 或打开项目工作区后会自动出现在这里",
+  ],
+  noSessions: [
+    "No active sessions. Start a chat in a project or bot.",
+    "暂无活跃会话，请在项目或 Bot 中打开聊天",
+  ],
+  noMatches: ["No matching sessions", "没有匹配的会话"],
+  incomplete: [
+    "Some sessions may be missing. Refresh to try again.",
+    "部分会话暂不可用，请刷新重试",
+  ],
+  noMatch: ["No matches", "无匹配"],
+  reset: ["Clear filters", "清除筛选"],
+  zero: ["Inbox Zero", "暂无待处理 · Inbox Zero"],
+  home: ["Home chat", "主对话"],
+  mainChat: ["Home", "主聊"],
+  session: ["Session", "会话"],
+  item: ["Item", "待办"],
+  planned: ["Planned", "计划中"],
+  worker: ["Worker", "协作任务"],
+  dispatching: ["Dispatching", "派发中"],
+  interrupted: ["Interrupted", "异常中断"],
+  needsYou: ["Needs you", "待拍板"],
+  unread: ["Unread", "待阅"],
+  running: ["Working", "工作中"],
+  read: ["Read", "已看"],
+  idle: ["Idle", "空闲"],
+  error: ["Error", "异常"],
+  doneUnread: ["New replies", "完工未读"],
+  approval: ["Input", "待确认"],
+  shortUnread: ["New", "未读"],
+  shortRunning: ["Active", "工作中"],
+  newReply: ["New reply", "新完成"],
+  ready: ["To review", "待处理"],
+  later: ["Snoozed", "稍后处理"],
+  settled: ["Done", "已搞定"],
+  waiting: ["Needs you", "等你拍板"],
+  pavilion: ["Needs attention", "静思亭 · 待处理"],
+  terrace: ["Read", "茶吧檐廊 · 已看"],
+  plaza: ["Working", "中庭广场 · 工作中"],
+  lawn: ["Ready", "青青草坪 · 就绪"],
+  forest: ["Forest courtyard", "森林庭院"],
+  nextPage: ["Next page", "下一页"],
+  markAll: ["Read all", "全已阅"],
+  retryAll: ["Retry", "重试异常"],
+  clearAll: ["Clear", "清空"],
+  clear: ["Mark as read", "已阅归位"],
+  offline: ["Offline", "离线"],
+  cached: ["Offline cache", "离线缓存"],
+  online: ["Online", "在线"],
+  unreachable: ["Unreachable", "不可达"],
+  justNow: ["Now", "刚刚"],
+  minutes: ["{n}m", "{n}分"],
+  hours: ["{n}h", "{n}时"],
+  days: ["{n}d", "{n}天"],
+  waking: ["Waking soon", "即将唤醒"],
+  tomorrow: ["Tomorrow {time}", "明早 {time}"],
+  inMinutes: ["in {n}m", "{n}分后"],
+  delay30: ["In 30m", "30 分钟后"],
+  delay60: ["In 1h", "1 小时后"],
+  delay180: ["In 3h", "3 小时后"],
+  delayTomorrow: ["Tomorrow 9:00", "明早 9:00"],
+  more: ["Show more", "展开更多"],
+  total: ["{n} total", "共 {n} 条"],
+  toggle: ["Toggle side chats for {name}", "展开或收起 {name} 的支线"],
+  matched: [" ({n} matched)", "（匹配 {n}）"],
+  pinCount: [" ({n} pinned)", "（置顶 {n}）"],
+  pinned: ["Pinned", "已置顶"],
+  pin: ["Pin", "置顶"],
+  unpin: ["Unpin", "取消置顶"],
+  snooze: ["Snooze", "稍后处理"],
+  wake: ["Unsnooze", "取消暂缓"],
+  settle: ["Mark done", "搞定"],
+  unsettle: ["Reopen", "取消收尾"],
+  retry: ["Resume", "续跑重试"],
+  noPreview: ["No preview available", "暂无会话摘要"],
+  dismissPreview: ["Dismiss preview", "关闭预览"],
+  cantOpen: ["Machine offline. Cannot open session.", "机器离线，无法跳转"],
+  noTarget: ["No chat or workspace to open", "此条目暂无可跳转的对话或工作区"],
+  switching: ["Opening…", "正在切换…"],
+  switched: ["Opened {name}", "已切到 {name}"],
+  focused: ["Focused {name} remotely", "远端已聚焦 {name}"],
+  unconfirmed: ["Local focus unconfirmed", "本机未确认切换"],
+  switchHint: ["Switch remote chats in the tab bar", "跨机子聊可在顶栏切换"],
+  noChat: ["No linked chat", "待办未关联对话"],
+  chooseTab: [
+    "Focus unconfirmed. Select the chat in the tab bar.",
+    "未确认聚焦，请在顶栏选择目标会话",
+  ],
+  noLinkedChat: [
+    "Workspace opened. No chat linked to this item.",
+    "已切到工作区，待办未关联对话",
+  ],
+  noOld: [
+    "No eligible {name} chats older than {days} days.",
+    "{name} 暂无 {days} 天前可清理的旧旁聊",
+  ],
+  allChats: ["All side chats", "全部旁聊"],
+  askOne: [
+    "Close 1 {name} side chat older than {days} days?",
+    "关闭 {name} 的 1 条 {days} 天前旧旁聊？",
+  ],
+  askMany: [
+    "Close {n} {name} side chats older than {days} days?",
+    "关闭 {name} 的 {n} 条 {days} 天前旧旁聊？",
+  ],
+  reasonMore: [" and more", "等"],
+  closedOne: ["Closed 1 side chat", "已关闭 1 条旁聊"],
+  closedMany: ["Closed {n} side chats", "已关闭 {n} 条旁聊"],
+  skipped: [", skipped {n}", "，跳过 {n} 条"],
+  notClosed: ["Not closed — ", "未关闭："],
+  protectedChat: ["Orca protected this side chat", "Orca 已保护该旁聊"],
+  history: ["History kept", "历史已保留"],
+  closing: ["Closing chats, please wait", "正在关闭旁聊，请稍候"],
+  noReceipt: [
+    "No close receipt. Refresh to verify.",
+    "未收到关闭回执，请刷新确认",
+  ],
+  copyId: ["Copy session ID", "复制会话 ID"],
+  copyReply: ["Copy latest reply", "复制最新回复"],
+  copyPath: ["Copy path", "复制路径"],
+  copyBranch: ["Copy branch", "复制分支名"],
+  cleanup: ["Close chats older than {days} days", "清理 {days} 天前旧旁聊"],
+  open: ["Open and focus", "聚焦打开"],
+  openRemote: ["Focus on remote machine", "在远端聚焦打开"],
+  closeSide: ["Close side chat", "关闭旁聊"],
+  copied: ["Copied", "已复制"],
+  copyFailed: ["Copy failed", "复制失败"],
+  accepted: ["Accepted {n} / {total}", "已受理 {n} / {total}"],
+  checkRetry: ["Check status before retrying.", "请核对状态后再试"],
+  moved: ["List updated. Click again.", "列表刚刚更新，请再点一次"],
+  changed: ["Session changed. Refresh to continue.", "会话已变化，请刷新"],
+  refreshing: ["Refreshing", "正在刷新"],
+  cliPath: [
+    "Set an absolute path to an executable Orca CLI file.",
+    "请将 Orca CLI 路径设为可执行文件的绝对路径",
+  ],
+  cliWindows: [
+    "Select the native orca.exe, not a batch script.",
+    "请选择原生 orca.exe，不支持批处理脚本",
+  ],
+  cliMissing: [
+    "Orca CLI not found. Check the executable path.",
+    "找不到 Orca CLI，请检查路径",
+  ],
+  cliDenied: [
+    "Permission denied. Check CLI execute permissions.",
+    "CLI 执行权限不足，请检查文件权限",
+  ],
+  cliBlocked: [
+    "CLI blocked by system policy. Check permissions.",
+    "系统限制 CLI 执行，请检查授权",
+  ],
+  cliJson: [
+    "Expected JSON. Check the Orca CLI path and version.",
+    "CLI 未返回 JSON，请检查路径和版本",
+  ],
+  cliWrong: [
+    "Unexpected program response. Select the Orca IDE CLI.",
+    "程序响应异常，请选择 Orca IDE 的 CLI",
+  ],
+  cliTimeout: [
+    "Request timed out. Check the connection.",
+    "请求超时，请核对机器连接",
+  ],
+  cliRequest: [
+    "Orca request failed. Check pairing, permissions and session.",
+    "Orca 请求失败，请检查配对、权限或会话是否仍可用",
+  ],
+  cliUpgrade: [
+    "Closing side chats requires Orca 1.4.321+ on both machines.",
+    "关闭旁聊需要本机和目标设备的 Orca 均为 1.4.321+",
+  ],
+  cliRemote: [
+    "Close this chat on the machine hosting the bot.",
+    "远端 Orca 要求在 Bot 所在设备上关闭旁聊",
+  ],
+  already: ["Already closed", "此前已关闭"],
+  homeProtected: ["Home chats are protected", "主聊受保护"],
+  openItems: ["Open items", "有未结待办"],
+  hasWorkers: [
+    "Running workers, unread mail or pending requests",
+    "有运行中的 Worker、未读邮件或待回复请求",
+  ],
+  unknownWork: ["Could not verify work status", "暂时无法确认工作状态"],
+  ownershipUnknown: [
+    "Ownership unverified. Resume unavailable.",
+    "归属待确认，暂时无法续跑",
+  ],
+  unverified: ["Unverified", "状态未知"],
+  busy: ["Working or waiting for a reply", "正在工作或等待回复"],
+  viewing: ["Being viewed", "正在被查看"],
+  automation: ["Linked to an automation", "关联定时任务"],
+  external: ["Linked to an external channel", "关联外部渠道"],
+  group: ["Group chat", "属于群聊"],
+  teammate: ["Belongs to a teammate", "属于其他成员"],
+  workerChat: ["Worker chat", "属于 Worker"],
+  current: ["Current chat is protected", "当前会话受保护"],
+  chatChanged: ["Chat changed", "会话已变化"],
+  hostChanged: [
+    "Machine unavailable or changed. Refresh.",
+    "机器不可达或已变化，请刷新",
+  ],
+  invalidBot: ["Select a valid bot and side chats.", "请选择有效的 Bot 和旁聊"],
+  unsafe: [
+    "Home and unverified chats cannot be closed. Refresh.",
+    "主聊或未核实的会话不能关闭，请刷新",
+  ],
+  botChanged: ["Bot changed. Refresh.", "Bot 已变化，请刷新"],
+  unavailable: [
+    "Machine or roster unavailable. Refresh.",
+    "机器或名册不可用，请刷新",
+  ],
+  duplicates: ["Duplicate chat IDs. Refresh.", "会话 ID 不唯一，请刷新"],
+  removed: ["Already closed or removed", "旁聊已关闭或已移除"],
+  recent: ["Recent activity or status change", "最近有活动或状态已变化"],
+  badReceipt: [
+    "Close receipt mismatch. Refresh to verify.",
+    "关闭回执与请求不符，请刷新查看",
+  ],
+  aborted: [
+    "Request cancelled. Refresh to verify.",
+    "请求已中止，请刷新确认结果",
+  ],
+  closeFailed: ["Close failed. Refresh.", "关闭失败，请刷新"],
+  notificationItem: ["Open the item for details.", "请查看待办详情"],
+  notificationChat: ["Open Bot Hub for details.", "打开 Bot Hub 查看详情"],
+  notificationCount: ["1 session", "1 个会话"],
+  notificationInput: ["Needs your input", "需要你拍板"],
+  notificationDone: ["Task completed", "任务刚完成"],
+  invalidChat: ["Invalid session ID", "无效的会话 ID"],
+  openMismatch: [
+    "Unexpected chat receipt. Refresh and try again.",
+    "Orca 回执与目标会话不符，请刷新后重试",
+  ],
+  workspaceFailed: [
+    "Could not open workspace. Refresh and try again.",
+    "未能打开工作区，请刷新后重试",
+  ],
+  notifyFailed: ["Desktop notification failed.", "桌面通知发送失败"],
+  saveFailed: [
+    "Cannot save inbox. Changes are temporary.",
+    "收件箱状态保存失败，暂仅本次有效",
+  ],
+  filterSaveFailed: [
+    "Cannot save filters. Changes are temporary.",
+    "筛选保存失败，暂仅本次有效",
+  ],
+  filterReadFailed: [
+    "Cannot read filters. Showing all sessions.",
+    "筛选读取失败，已显示全部会话",
+  ],
+  readFailed: [
+    "Cannot read inbox. Changes are temporary.",
+    "收件箱状态读取失败，暂仅本次有效",
+  ],
+  partial: ["Incomplete results", "部分采集失败"],
+  discoveryFailed: [
+    "Machine discovery failed. Keeping the last list.",
+    "机器发现失败，保留上次列表",
+  ],
+  turnChanged: [
+    "Turn or status changed. Check again.",
+    "该轮或状态已更新，请重新查看",
+  ],
+  invalidTime: ["Invalid reminder time", "提醒时间无效"],
+  stale: [
+    "Machine unavailable. Showing cached sessions.",
+    "机器不可达，当前显示缓存",
+  ],
+  itemChanged: [
+    "Linked chat changed. Refresh and try again.",
+    "待办关联会话已变化，请刷新后重试",
+  ],
+  retryFailed: [
+    "Cannot resume. Check the session status.",
+    "无法续跑，请检查会话状态",
+  ],
+  botUpdated: ["Bot chat updated. Nothing sent.", "Bot 对话已更新，未发送"],
+  notSent: [
+    "Session changed or closed. Nothing sent.",
+    "会话已变化或未打开，未发送",
+  ],
+  retryUnknown: [
+    "No receipt. Check the chat before resending.",
+    "未收到续跑回执，请先查看对话，避免重复发送",
+  ],
+  sent: ["Sent. Refresh to verify.", "已发送，请刷新确认最新状态"],
+  snapshotChanged: ["Session snapshot changed", "会话快照已更新"],
+  closeLocked: [
+    "Close in progress or roster unavailable. Refresh.",
+    "旁聊正在关闭或名册不可用，请刷新",
+  ],
+  settingsFailed: [
+    "Cannot read settings. Collection and notifications paused. Refresh to retry.",
+    "设置读取失败，已暂停采集和通知。可刷新重试。",
+  ],
+  initFailed: ["Initialization failed. Refresh.", "初始化异常，请刷新"],
+  retryPrompt: [
+    "Check what finished before the interruption. Continue the unfinished work without repeating completed steps.",
+    "请检查上一轮中断前的执行结果，从未完成处继续，不要重复执行已完成的操作。",
+  ],
+  barInput: ["Input", "待拍板"],
+  barUnread: ["New", "待阅"],
+  barWorking: ["Active", "工作中"],
+  barOffline: ["Offline", "部分机器未连接"],
+};
+
+function dictionary(index) {
+  return Object.freeze(
+    Object.fromEntries(
+      Object.entries(pairs).map(([key, values]) => [key, values[index]]),
+    ),
+  );
+}
+export const messages = Object.freeze({
+  en: dictionary(0),
+  "zh-CN": dictionary(1),
+});
+
+export function language(setting, locale) {
+  if (setting === "en" || setting === "zh-CN") return setting;
+  return /^zh/i.test(locale || "") ? "zh-CN" : "en";
+}
+
+const segmenter = new Intl.Segmenter("en", { granularity: "grapheme" });
+export function truncate(value, limit) {
+  if (value.length <= limit) return value;
+  let text = "",
+    count = 0;
+  for (const { segment } of segmenter.segment(value)) {
+    if (++count > limit) break;
+    text += segment;
+  }
+  return text;
+}

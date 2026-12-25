@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest an improvement or new capability for Bot Hub for Orca
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Both English and Simplified Chinese are welcome.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or workflow gap
+      description: What workflow are you trying to accomplish, and where does Bot Hub get in the way?
+      placeholder: Describe the use case...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should this work in Inbox, Sessions, Courtyard, or plugin settings?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or additional context
+      description: Optional trade-offs, privacy considerations, or mockups (using synthetic data only).

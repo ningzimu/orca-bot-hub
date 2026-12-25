@@ -1,0 +1,234 @@
+<p align="center">
+  <a href="README.md">English</a> | <strong>简体中文</strong>
+</p>
+
+<h1 align="center">Bot Hub for Orca</h1>
+
+<p align="center">
+  把本机和已配对机器上的所有 Bot 对话与项目工作区收进一个侧栏——不错过任何待拍板回复，一键直达上下文，也能安全清理越积越多的旧旁聊。
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg"></a>
+  <img alt="Orca >= 1.4.291" src="https://img.shields.io/badge/Orca-%3E%3D1.4.291-1f6feb">
+  <img alt="双语界面：English / 简体中文" src="https://img.shields.io/badge/%E7%95%8C%E9%9D%A2-EN%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-0f766e">
+</p>
+
+<p align="center">
+  <img src="docs/zh-CN/cover.webp" alt="使用全中文演示数据并排展示 Bot Hub 的收件箱、会话树与庭院视图。" width="100%">
+</p>
+
+---
+
+## 为什么需要 Bot Hub？
+
+- **不再靠切标签肉眼巡检**
+  同时开着多个 Bot 和项目，甚至连着公司机和家里机时，最容易漏看谁卡住等你拍板、谁中途出错、谁刚刚跑完。**收件箱**把需要你处理的对话统一浮在最上面，正在跑的和已处理的自然沉底，像清空邮件一样一条条处理完就能回到 `Inbox Zero`。
+- **告别层层翻找，一键回到上下文**
+  Bot 主聊、旁聊、开放待办和项目 Worktree 在**会话树**里按机器固定排好，不随后台刷新到处乱跳。筛好「某台机器」或「仅 Bot / 仅项目」后自动记住，下次打开还在熟悉的老位置，点一下即可直达。
+- **放心清理旧旁聊，不怕误关活任务**
+  聊完的旧旁聊越积越多？右键单条旁聊即可直接关闭，或在 Bot 标题行一键清理 3 天 / 7 天前的旧旁聊（批量清理前会弹窗核对机器、Bot、天数与数量摘要）。主聊、工作中和待拍板的对话都会自动受保护，历史记录也始终保留，随时可以重开。
+- **一眼扫清全局状态，不漏紧急提醒**
+  想挂在边上看全局节奏，就切到昼夜自适应的**森林庭院**，谁在等你、谁正在忙、谁空闲待命一目了然。不管你在面板里怎么筛选，底部状态栏始终汇总所有已连接机器的全局紧急数，不错过任何报错或拍板。
+
+*单机开箱即用（仅本机时自动隐藏机器下拉框），配对多机后自动聚合；界面、状态栏与桌面通知支持中英文双语，默认跟随 Orca 语言自动切换。*
+
+---
+
+## 三个视图，对应三种日常节奏
+
+三个视图共用固定顶栏，提供机器筛选、范围切换（`全部` / `仅 Bot` / `仅项目`）、即时搜索以及六项实时状态计数（`待拍板`、`异常`、`工作中`、`完工未读`、`空闲`、`已看`），数字会随当前筛选实时联动。
+
+| 视图 | 定位 | 什么时候用它 |
+| --- | --- | --- |
+| **1. 收件箱（Inbox）** *（默认）* | 统一分拣队列 | 集中处理待拍板、异常与新完成回复；置顶重要对话、暂缓不急的事项，一路清到 `Inbox Zero` |
+| **2. 会话树（Sessions）** | 机器 → Bot / 项目树 | 按设备直达某个 Bot 主聊、旁聊、开放待办、Git Worktree 或 Worker，并安全清理旧旁聊 |
+| **3. 庭院（Courtyard）** | 四区实时沙盘 | 挂在侧栏或副屏，一眼扫清谁需要你、谁已查看、谁在忙碌、谁随时待命 |
+
+### 1. 收件箱 *（默认）*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/zh-CN/screenshots/inbox-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="docs/zh-CN/screenshots/inbox-light.webp">
+  <img alt="中文界面收件箱视图：置顶与待拍板回复排在上方，工作中、稍后处理与已搞定分组沉底显示。" src="docs/zh-CN/screenshots/inbox-light.webp" width="100%">
+</picture>
+
+<details>
+<summary>展开对照浅色与深色收件箱截图</summary>
+
+| 浅色模式 | 深色模式 |
+| --- | --- |
+| [![收件箱浅色模式](docs/zh-CN/screenshots/inbox-light.webp)](docs/zh-CN/screenshots/inbox-light.webp) | [![收件箱深色模式](docs/zh-CN/screenshots/inbox-dark.webp)](docs/zh-CN/screenshots/inbox-dark.webp) |
+
+</details>
+
+- **该拍板的置顶，不打扰的沉底**：置顶对话排在最前，紧接着是需要拍板、异常中断和新完成的回复；全部处理完即回到 `Inbox Zero`。
+- **沉底分组保持清爽**：`工作中`、`稍后处理`与`已搞定`自然沉底（`已搞定`默认折叠为一行计数）；当你搜索或筛选只命中沉底分组时，结果会自动顶排方便查看。
+- **暂缓与搞定都不怕漏消息**：不急的对话可以暂缓（`30 分钟后`、`1 小时后`、`3 小时后`、`明早 9:00`），暂缓期间不弹常规完工通知，但出现新的待拍板或异常仍会提前唤醒。点击`搞定`只清空当前收件箱条目，不会关闭 Orca 官方待办，有新回复时自动重现。
+- **防误点保护**：后台刷新导致列表位移时，刚移动的行会短暂锁定，避免刚抬手点击却点偏到相邻对话。
+
+### 2. 会话树
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/zh-CN/screenshots/tree-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="docs/zh-CN/screenshots/tree-light.webp">
+  <img alt="中文界面会话树视图：按本机与工作室等配对机器展示 Bot 对话与项目工作区树。" src="docs/zh-CN/screenshots/tree-light.webp" width="100%">
+</picture>
+
+<details>
+<summary>展开对照浅色与深色会话树截图</summary>
+
+| 浅色模式 | 深色模式 |
+| --- | --- |
+| [![会话树浅色模式](docs/zh-CN/screenshots/tree-light.webp)](docs/zh-CN/screenshots/tree-light.webp) | [![会话树深色模式](docs/zh-CN/screenshots/tree-dark.webp)](docs/zh-CN/screenshots/tree-dark.webp) |
+
+</details>
+
+- **位置固定、形成肌肉记忆**：按机器分组展示 Bot 与项目 Worktree，保持稳定的顺序与折叠状态，状态变化绝不乱跳；不同机器上的同名 Bot 清晰隔离。
+- **一键直达与跨机预览**：点击本机对话或终端立即跳转；点击配对机器的对话时优先尝试远端聚焦，若无法直接定位子标签页，则在本机打开镜像工作区并在底部给出摘要与短 ID 方便切换。
+- **安全关闭旁聊与批量清理** *（需本机与目标机器的 Orca 均为 `1.4.321+`）*：右键单条旁聊即可直接关闭，或在 Bot 标题行右键按 **3 天** / **7 天**批量清理旧旁聊（批量操作前会弹窗核对机器、Bot、天数与数量摘要）。主聊、活跃与待拍板会话都会自动受保护，关闭后的历史记录随时可在 Orca 重开。
+
+### 3. 庭院
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/zh-CN/screenshots/courtyard-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="docs/zh-CN/screenshots/courtyard-light.webp">
+  <img alt="中文界面森林庭院视图：按状态将 Bot 分布到静思亭、茶吧檐廊、中庭广场与青青草坪四个区域。" src="docs/zh-CN/screenshots/courtyard-light.webp" width="100%">
+</picture>
+
+<details>
+<summary>展开对照浅色与深色庭院截图</summary>
+
+| 浅色模式 | 深色模式 |
+| --- | --- |
+| [![庭院浅色模式](docs/zh-CN/screenshots/courtyard-light.webp)](docs/zh-CN/screenshots/courtyard-light.webp) | [![庭院深色模式](docs/zh-CN/screenshots/courtyard-dark.webp)](docs/zh-CN/screenshots/courtyard-dark.webp) |
+
+</details>
+
+- **昼夜自适应森林庭院**：随 Orca 浅色 / 深色主题自动切换日光与夜景插画背景。
+- **四区状态一目了然**：**静思亭 · 待处理**（一键**全已阅**与**重试异常**）、**茶吧檐廊 · 已看**（离开后自动归位，也可一键**清空**）、**中庭广场 · 工作中**（实时展示忙碌中的 Bot 与项目任务）、**青青草坪 · 就绪**（空闲待命的 Bot）。
+- **拥挤时自动分页**：条目较多时自动分页，区域计数与批量操作仍覆盖符合当前筛选的全部页面。
+
+---
+
+## 快速安装
+
+### 运行前提
+- **Orca 桌面端**（`>= 1.4.291`；使用关闭旁聊功能需本机与目标机器均为 **`1.4.321+`**）。
+- 单机开箱即用，配对多机为可选项。
+
+*（Linux 请将下方命令中的 `orca` 替换为 `orca-ide`，Windows 请使用 `orca.exe`。）*
+
+### 方式 A：通过 Orca 社区插件目录安装
+收录上线后，可在 Orca 社区插件目录搜索 **Bot Hub for Orca**，或通过 CLI 安装：
+
+```sh
+orca plugin install ningzimu.bot-hub --catalog community
+```
+
+### 方式 B：直接从 GitHub 安装
+
+```sh
+orca plugin install https://github.com/ningzimu/orca-bot-hub
+```
+
+### 方式 C：从本地克隆安装
+
+```sh
+git clone https://github.com/ningzimu/orca-bot-hub.git
+cd orca-bot-hub
+orca plugin install .
+```
+
+首次安装时，Orca 会提示你确认插件权限与校验指纹，按提示附带 `--approve <fingerprint>` 确认即可启用。日常更新或卸载：
+
+```sh
+orca plugin list
+orca plugin update <plugin-key>
+orca plugin uninstall <plugin-key>
+```
+
+> [!NOTE]
+> 如果你从本地安装（`local.bot-hub`）切换到 GitHub 或社区目录安装（`ningzimu.bot-hub`），建议先卸载旧副本以免收到重复通知。
+
+---
+
+## 常用操作与快捷键
+
+| 位置 | 操作 | 效果 |
+| --- | --- | --- |
+| 任意收件箱 / 会话树条目 | **左键点击** | 直接跳转并聚焦到对应会话或终端 |
+| 任意收件箱 / 会话树条目 | **右键点击** | 置顶、搞定、暂缓（`30分` / `1时` / `3时` / `明早 9:00`）、异常续跑、复制 ID / 最新回复 / 路径 / 分支，或关闭旁聊 |
+| 会话树 Bot 标题行 | **右键点击** | 批量清理 **3 天前** 或 **7 天前** 的旧旁聊 |
+| 已聚焦的收件箱条目 | `Enter` / `Space` | 打开选中的会话 |
+| 右键菜单 | `↑` / `↓`、`Enter` | 切换并执行菜单项 |
+| 面板任意位置 | `Escape` | 关闭右键菜单、暂缓选择条、确认框或底部跨机预览栏 |
+| Orca 命令面板 | **Open and refresh Bot Hub** / **Refresh Bot Hub** | 快速打开侧栏或手动刷新 |
+
+---
+
+## 常用设置
+
+可在 **Orca 设置 → Plugins → Bot Hub for Orca** 中随时调整：
+
+| 设置项 | 默认值 | 作用 |
+| --- | --- | --- |
+| **Language**（`language`） | 跟随 Orca（`auto`） | 切换跟随 Orca 语言、英文或简体中文 |
+| **Hide names and session details in notifications**（`hideNotificationDetails`） | 关闭 | 桌面通知隐藏机器名、Bot 名与标题，仅发通用提醒 |
+| **Notify on interruptions and requests for input**（`notifyOnNeedsYou`） | 开启 | 有会话需要你拍板或发生异常中断时弹桌面通知 |
+| **Notify when a top-level bot finishes**（`notifyOnDone`） | 开启 | 顶层 Bot 完成工作时弹桌面通知（暂缓期间自动静音） |
+| **Include paired machines**（`includeRemoteEnvironments`） | 开启 | 聚合已配对机器上的 Bot 与项目 |
+| **Paired machine names**（`remoteEnvironmentsFilter`） | 留空（全部） | 只看指定几台配对机器时填写机器名（英文逗号分隔、区分大小写） |
+| **Show custom bot avatars**（`preferCustomAvatar`） | 开启 | 显示 Bot 的自定义头像；关闭则使用内置几何图标 |
+| **Fetch avatars over SSH**（`fetchRemoteAvatars`） | 关闭 | 可选开关：开启后通过免密 SSH 拉取配对机器的自定义头像（以机器名作为 SSH 别名） |
+| **Refresh interval**（`pollIntervalSeconds`） | `5` 秒（`3`–`60`） | 后台自动刷新间隔，配对机器多时可适当调大 |
+| **Orca CLI executable**（`orcaCliPath`） | 自动探测 | 自定义 Orca CLI 绝对路径（一般无需填写） |
+
+---
+
+## 隐私与安全简述
+
+- **默认只读**：后台刷新只读取本机与已配对机器的 Orca 状态，不会擅自发消息、切窗口或关会话。
+- **零外部服务器、零统计遥测**：插件自身不向任何开发者服务器或第三方分析平台发送数据。
+- **远端 SSH 头像默认关闭**：除非你手动开启 **Fetch avatars over SSH**，否则绝不会调用 `ssh`。
+- **所有操作都等你亲自点击**：跳转会话、续跑中断任务、关闭旁聊、复制内容，全部仅在你显式点击后执行。
+
+完整的权限说明、本地存储范围、网络边界与安全漏洞上报流程，请参阅 [SECURITY.md](SECURITY.md)。
+
+---
+
+## 常见问题
+
+- **为什么看不到「全部机器」下拉框？**
+  正常设计：只有本机时会自动隐藏，配对其他机器后自动出现。
+- **为什么远端机器上的 Bot 显示的是几何图标，而不是自定义头像？**
+  出于默认隐私安全，**Fetch avatars over SSH** 默认关闭。到插件设置里打开该开关，并确保本机能免密 `ssh <机器名>` 即可显示。
+- **为什么点「关闭旁聊」提示需要升级？**
+  关闭旁聊功能依赖 Orca **`1.4.321+`** 新增的能力，需要本机与目标配对机都升级到 `1.4.321` 或更高版本；其他功能不受影响。
+- **点击配对机器的旁聊时，打开了工作区但没自动切到对应子标签？**
+  本机窗口有时无法直接确认远端精确标签页聚焦。此时底部会弹出预览栏显示摘要和 8 位短 ID，对照 Orca 顶栏一键点选即可。
+- **提示找不到 Orca CLI 怎么办？**
+  确认已安装 Orca 桌面端，或在插件设置的 **Orca CLI executable** 中填入 CLI 可执行文件的绝对路径（Linux 用 `orca-ide` 或 `~/.orca/cli/bin/orca`，Windows 用原生 `orca.exe`）。
+
+---
+
+## 致谢与相关文档
+
+产品交互与文档结构参考了以下社区项目的设计思路：
+
+- [**`catalinatCore/orca-bot-tabs`**](https://github.com/catalinatCore/orca-bot-tabs)（MIT）— 启发了跨机 Bot 对话快速聚焦跳转
+- [**`rmrfmybrain/orca-session-tree`**](https://github.com/rmrfmybrain/orca-session-tree)（MIT）— 启发了项目 / Worktree 会话树结构
+- [**`renzheng0415/orca-bot-garden`**](https://github.com/renzheng0415/orca-bot-garden)（MIT）— 启发了四区可视化状态总览
+- [**`pingdotgg/t3code`**](https://github.com/pingdotgg/t3code)（MIT）与 **Linear Inbox** — 启发了收件箱分拣工作流及`工作中`/`稍后处理`/`已搞定`沉底分组
+- [**`CherryLover/orca-usage-panel`**](https://github.com/CherryLover/orca-usage-panel)（MIT）— 参考了双语 Orca 插件文档与隐私透明度结构
+
+**延伸文档：**
+- 安全模型与隐私细节：[SECURITY.md](SECURITY.md)
+- 视觉素材来源说明：[docs/ASSETS.md](docs/ASSETS.md)
+- 版本变更记录：[CHANGELOG.md](CHANGELOG.md)
+- 参与贡献与本地测试：[CONTRIBUTING.md](CONTRIBUTING.md)
+- 给 AI 编码助手的工程规范：[AGENTS.md](AGENTS.md)
+
+### 开源协议
+
+[MIT](LICENSE) © 2026 ningzimu

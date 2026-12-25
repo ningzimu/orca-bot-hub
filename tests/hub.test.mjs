@@ -1,0 +1,1218 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { assemble, interrupted, transition, notice } from "../src/model.mjs";
+import { collector, environments, retryArgs } from "../src/collect.mjs";
+const root = {
+  env: "node-a",
+  id: "a",
+  name: "Bot",
+  isBot: true,
+  ask: "问题",
+  reply: "回答",
+  state: "done",
+  unread: true,
+};
+const running = transition({ ...root, state: "working" }, undefined, 0);
+const done = transition(root, running, 1000);
+test("per-machine discovery, filtering and identical worktree/session IDs", () => {
+  const list = [{ name: "node-a" }, { name: "node-b" }];
+  assert.deepEqual(environments(list, {}), ["local", "node-a", "node-b"]);
+  assert.deepEqual(
+    environments(list, { remoteEnvironmentsFilter: " node-a,missing " }),
+    ["local", "node-a"],
+  );
+  assert.deepEqual(environments(list, { includeRemoteEnvironments: false }), [
+    "local",
+  ]);
+  const rows = ["local", "node-a"].flatMap((env) =>
+    assemble(
+      env,
+      {
+        worktrees: [
+          {
+            worktreeId: "same",
+            agents: [{ orcaSessionId: "a", state: "working" }],
+          },
+        ],
+      },
+      [],
+      [{ name: "Bot", chats: [root], items: [] }],
+    ),
+  );
+  assert.notEqual(rows[0].key, rows[1].key);
+  assert.ok(
+    rows.every((r) => r.workspaceId === "same" && r.state === "working"),
+  );
+});
+test("a hung machine never blocks publishing others, items cached", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const results = [],
+    items = [];
+  const read = async (env, args) => {
+    if (env === "stuck") return new Promise(() => {});
+    if (args.includes("item")) items.push(env);
+    return {
+      worktrees: [],
+      agents: [],
+      workers: [],
+      bots: [{ name: "bot" }],
+      chats: [],
+      items: [],
+    };
+  };
+  const poll = collector(read, (x) => results.push(x), 50);
+  const slow = poll("stuck");
+  await Promise.all([poll("local"), poll("node-a")]);
+  assert.equal(results.length, 2);
+  assert.ok(results.every((h) => h.online));
+  await poll("node-a");
+  assert.equal(items.length, 2);
+  t.mock.timers.tick(50);
+  await slow;
+  assert.equal(results.at(-1).online, false);
+});
+test("review, view, leave for 45s, clear without bouncing", () => {
+  assert.equal(done.bucket, "review");
+  const viewed = transition(
+    { ...root, unread: false, active: true },
+    done,
+    2000,
+  );
+  assert.equal(viewed.bucket, "viewed");
+  const away = transition(root, viewed, 5000);
+  assert.equal(transition(root, away, 49999).bucket, "viewed");
+  const clear = transition(root, away, 50000);
+  assert.equal(clear.bucket, "idle");
+  assert.equal(transition(root, clear, 60000).bucket, "idle");
+  assert.equal(
+    transition({ ...root, reply: "new" }, clear, 70000).bucket,
+    "review",
+  );
+});
+test("panel view and active 3 minute expiry", () => {
+  const active = { ...root, active: true };
+  const s = transition(active, done, 100, "view");
+  assert.equal(transition(active, s, 180099).bucket, "viewed");
+  assert.equal(transition(active, s, 180100).bucket, "idle");
+});
+test("only root completion, never bootstrap, worker or child", () => {
+  assert.match(
+    notice(root, done, running, {}, 1000, false),
+    /^\[node-a\].*completed/,
+  );
+  assert.equal(notice(root, done, running, {}, 1000, true), undefined);
+  for (const child of [{ delegatedFrom: "Alice" }, { isBot: false }])
+    assert.equal(
+      notice({ ...root, ...child }, done, running, {}, 1000, false),
+      undefined,
+    );
+  assert.equal(
+    notice(root, done, running, { notifyOnDone: false }, 1000, false),
+    undefined,
+  );
+});
+test("ignore interruption per turn and exclude deliberate silence", () => {
+  for (const patch of [
+    { reply: "" },
+    { interrupted: true },
+    { outcome: "failure" },
+    { outcome: "interruption" },
+    { reply: "API error: failed" },
+  ])
+    assert.ok(interrupted({ ...root, ...patch }));
+  for (const patch of [
+    { reply: "NO_REPLY", interrupted: true },
+    { outcome: "cancellation", interrupted: true },
+    { home: true, reply: "" },
+    { state: "working", reply: "" },
+  ])
+    assert.ok(!interrupted({ ...root, ...patch }));
+  const bad = { ...root, interrupted: true };
+  const ignored = transition(bad, transition(bad), 20, "clear");
+  assert.equal(transition(bad, ignored, 30).bucket, "idle");
+  assert.equal(
+    transition({ ...bad, updated: 40 }, ignored, 40).bucket,
+    "interrupted",
+  );
+});
+test("open owner items survive closed tabs, active workers deduplicated", () => {
+  const rows = assemble(
+    "local",
+    {
+      worktrees: [
+        {
+          worktreeId: "w",
+          bot: "Bot",
+          agents: [{ orcaSessionId: "worker", state: "working" }],
+        },
+      ],
+    },
+    [],
+    [
+      {
+        name: "Bot",
+        chats: [{ closed: true, id: "c" }],
+        items: [
+          {
+            uid: "1",
+            chat: { id: "c" },
+            assignee: { kind: "owner" },
+            question: "确认？",
+          },
+          { uid: "2", status: "needs-you" },
+          { uid: "3", status: "waiting" },
+          { uid: "4", closedAt: 1, status: "needs-you" },
+        ],
+      },
+    ],
+    [{ workspace: "w", liveness: "live" }],
+  );
+  assert.equal(rows.length, 4);
+  assert.equal(rows[0].ask, "确认？");
+  assert.deepEqual(
+    rows.map((x) => transition(x).bucket),
+    ["needs_you", "needs_you", "working", "working"],
+  );
+});
+test("local/remote alerts, cooldown and exact retry address", () => {
+  for (const state of ["permission", "waiting", "blocked", "done"]) {
+    const r = { ...root, env: "local", state, interrupted: state === "done" };
+    const s = transition(r);
+    assert.match(notice(r, s, null, {}, 0, false), /^\[Local\]/);
+    assert.equal(notice(r, s, { notified: 0 }, {}, 29999, false), undefined);
+    assert.match(
+      notice(root, s, { notified: 0 }, {}, 30000, false),
+      /^\[node-a\]/,
+    );
+  }
+  assert.deepEqual(retryArgs("abc").slice(0, 3), [
+    "agent",
+    "send",
+    "orca_session_id:abc",
+  ]);
+});
+import {
+  start,
+  openTarget,
+  notificationBody,
+  resolvePluginKey,
+} from "../src/worker.mjs";
+import { setImmediate as settle } from "node:timers/promises";
+test("worker keeps remote cache, scopes actions and rejects stale or duplicate retry", async (t) => {
+  const handles = {},
+    alerts = [],
+    writes = [],
+    calls = [];
+  let offline = false,
+    state = "blocked",
+    at = 10;
+  const api = {
+    panels: { handle: (k, f) => (handles[k] = f), post() {} },
+    commands: { register() {} },
+    events: { on: () => ({ dispose() {} }) },
+    host: {
+      call: async (k, p) => {
+        if (k === "notifications.show") alerts.push(p.title);
+      },
+    },
+    storage: { get: async () => [], set: async (k, v) => writes.push(v) },
+    settings: { get: async () => ({language:"zh-CN"}), onDidChange: () => ({ dispose() {} }) },
+  };
+  const worker = start(api, () => async (env, args) => {
+    calls.push([env, ...args]);
+    if (!env) return { environments: [{ name: "node-a", id: "node-a" }] };
+    if (env === "node-a" && offline) throw Error("offline");
+    if (args[2] === "open") return { chatId: args[3], bot: "Bot", focused: false };
+    return {
+      bots: env === "node-a" ? [{ name: "Bot" }] : [],
+      worktrees: [],
+      workers: [],
+      items: [],
+      agents: [
+        {
+          orcaSessionId: "a",
+          kind: "chat",
+          state: env === "node-a" ? state : "idle",
+        },
+      ],
+      chats: [
+        {
+          id: "a",
+          lastActivityAt: at,
+          lastSaid: "API error",
+          lastAsked: "question",
+        },
+      ],
+    };
+  });
+  t.after(() => worker.dispose());
+  await settle();
+  assert.deepEqual(alerts, []);
+  offline = true;
+  handles.refresh();
+  await settle();
+  const row = handles.state().rows.find((r) => r.env === "node-a");
+  assert.ok(row.offline);
+  await assert.rejects(handles.act({ ...row, op: "open" }), /不可达/);
+  offline = false;
+  state = "done";
+  handles.refresh();
+  await settle();
+  assert.deepEqual(alerts, ["[node-a] Bot 异常中断"]);
+  handles.refresh();
+  await settle();
+  assert.equal(alerts.length, 1);
+  const current = handles.state().rows.find((r) => r.env === "node-a");
+  await handles.act({ ...current, op: "open" });
+  assert.deepEqual(calls.at(-1), [
+    "node-a",
+    "bot",
+    "chats",
+    "open",
+    "a",
+    "--bot=Bot",
+    "--focus",
+  ]);
+  at++;
+  await assert.rejects(handles.act({ ...current, op: "retry" }), /已更新/);
+  at--;
+  await handles.act({ ...current, op: "retry" });
+  await assert.rejects(handles.act({ ...current, op: "retry" }));
+  assert.equal(
+    calls.filter((c) => c[2] === "send" && c[0] === "node-a").length,
+    1,
+  );
+  assert.equal(writes.length, 1);
+  assert.ok(!JSON.stringify(writes).includes("question"));
+});
+test("ps nested outcomes and parent pane delegation survive assembly", () => {
+  const rows = assemble(
+    "node-a",
+    {
+      worktrees: [
+        {
+          agents: [
+            {
+              orcaSessionId: "child",
+              parentPaneKey:
+                "structured-agent-session-12345678-1234-1234-1234-123456789abc:p",
+              state: "done",
+              mainAgent: { outcome: "cancellation" },
+              interrupted: true,
+            },
+          ],
+        },
+      ],
+    },
+    [],
+    [
+      {
+        name: "A",
+        chats: [{ id: "12345678-1234-1234-1234-123456789abc", home: true }],
+        items: [],
+      },
+      { name: "B", chats: [{ id: "child", lastAsked: "question" }], items: [] },
+    ],
+  );
+  assert.equal(rows[1].delegatedFrom, "A");
+  assert.equal(transition(rows[1], running).bucket, "idle");
+});
+test("exclude runtime mirrors from a scoped host without losing the original", () => {
+  const mirror = {
+    hostId: "runtime:node-a",
+    orcaSessionId: "x",
+    state: "working",
+  };
+  const ps = { worktrees: [{ hostId: mirror.hostId, agents: [mirror] }] };
+  assert.equal(assemble("local", ps, [mirror], []).length, 0);
+  assert.equal(
+    assemble("node-a", ps, [{ ...mirror, hostId: "local" }], []).length,
+    1,
+  );
+});
+
+test("roster includes the calling Bot even when otherBots excludes it", async () => {
+  const calls = [];
+  let release;
+  const worktrees = new Promise((resolve) => {
+    release = resolve;
+  });
+  const poll = collector(
+    async (env, args) => {
+      calls.push(args);
+      if (args[0] === "worktree") return worktrees;
+      if (args.join(" ") === "bot list")
+        return {
+          bots: [
+            { name: "Atlas" },
+            { name: "Nova" },
+            { name: "其他服务器", server: {} },
+            { name: "其他客户端", client: {} },
+          ],
+        };
+      return { agents: [], workers: [], chats: [], items: [] };
+    },
+    (result) => result,
+  );
+  const job = poll("local");
+  await settle();
+  const queried = calls.filter((a) => a[1] === "chats").map((a) => a.at(-1).slice(6));
+  release({ worktrees: [], otherBots: [{ name: "Nova" }] });
+  assert.deepEqual((await job).names, ["Atlas", "Nova"]);
+  assert.deepEqual(queried, ["Atlas", "Nova"]);
+});
+test("notification text never takes the prompt or reply and preserves Unicode", () => {
+  const row = { ask: "private", reply: "private" };
+  assert.equal(notificationBody(row), "Open Bot Hub for details.");
+  assert.equal(
+    notificationBody({ ...row, item: true, title: " Home " }),
+    "Open the item for details.",
+  );
+  assert.equal(
+    notificationBody({ ...row, title: "标题" + "😀".repeat(60) }),
+    "标题" + "😀".repeat(46),
+  );
+});
+test("development and installed plugin keys", () => {
+  assert.equal(
+    resolvePluginKey("file:///workspace/orca-bot-hub/src/worker.mjs"),
+    "local.bot-hub",
+  );
+  assert.equal(
+    resolvePluginKey(
+      "file:///Application%20Support/orca/plugins/team-name.bot-hub/hash/src/worker.mjs",
+    ),
+    "team-name.bot-hub",
+  );
+});
+test("workspace and agent events coalesce locally, open refreshes all hosts", async (t) => {
+  const events = new Map(),
+    commands = {},
+    calls = [];
+  const api = {
+    events: {
+      on(key, handler) {
+        events.set(key, handler);
+        return { dispose: () => events.delete(key) };
+      },
+    },
+    commands: { register: (k, f) => (commands[k] = f) },
+    panels: { handle() {}, post() {} },
+    host: { call: async () => {} },
+    storage: { get: async () => [] },
+    settings: { get: async () => ({language:"zh-CN"}), onDidChange: () => ({ dispose() {} }) },
+  };
+  const worker = start(api, () => async (env, args) => {
+    calls.push([env, ...args]);
+    return {
+      environments: [{ name: "node-a", id: "node-a" }],
+      bots: [],
+      worktrees: [],
+      agents: [],
+      workers: [],
+    };
+  });
+  t.after(() => worker.dispose());
+  await settle();
+  assert.deepEqual(
+    [...events.keys()],
+    [
+      "agent.status.changed",
+      "workspace.changed",
+      "workspace.created",
+      "workspace.removed",
+    ],
+  );
+  calls.length = 0;
+  for (const listener of events.values()) listener();
+  assert.equal(calls.length, 0);
+  await new Promise((resolve) => setTimeout(resolve, 420));
+  assert.deepEqual(
+    calls.filter((c) => c[1] === "bot"),
+    [["local", "bot", "list"]],
+  );
+  assert.ok(calls.every((c) => c[0] === "local"));
+  calls.length = 0;
+  await commands["hub.open"]();
+  assert.deepEqual(
+    calls.find((c) => c[1] === "plugin"),
+    ["local", "plugin", "open", "local.bot-hub", "--panel", "hub"],
+  );
+  assert.deepEqual(
+    calls.filter((c) => c[1] === "worktree").map((c) => c[0]),
+    ["local", "node-a"],
+  );
+  assert.equal(typeof commands["hub.refresh"], "function");
+  worker.dispose();
+  assert.equal(events.size, 0);
+});
+
+test("clearReviewAll and clearViewedAll persist only matching current turns", async (t) => {
+  const handlers = {},
+    writes = [];
+  let done = false;
+  const api = {
+    panels: { handle: (k, f) => (handlers[k] = f), post() {} },
+    commands: { register() {} },
+    events: { on: () => ({ dispose() {} }) },
+    host: { call: async () => {} },
+    storage: { get: async () => [], set: async (k, v) => writes.push([k, v]) },
+    settings: {
+      get: async () => ({ includeRemoteEnvironments: false }),
+      onDidChange: () => ({ dispose() {} }),
+    },
+  };
+  const worker = start(api, () => async () => ({
+    bots: [{ name: "Atlas" }],
+    worktrees: [],
+    workers: [],
+    agents: [],
+    items: [],
+    chats: ["a", "b", "c", "bad", "need"].map((id) => ({
+      id,
+      home: true,
+      unread: true,
+      state:
+        id === "need"
+          ? "waiting"
+          : id === "bad"
+          ? "failed"
+          : done
+          ? "done"
+          : "working",
+      lastSaid: id === "bad" ? "API error" : "ok",
+    })),
+  }));
+  t.after(() => worker.dispose());
+  await settle();
+  done = true;
+  handlers.refresh();
+  await settle();
+  const rows = () => handlers.state().rows;
+  const buckets = () => rows().map((r) => r.bucket);
+  assert.deepEqual(buckets(), [
+    "review",
+    "review",
+    "review",
+    "interrupted",
+    "needs_you",
+  ]);
+  await handlers.act({ ...rows()[0], op: "view" });
+  await handlers.act({
+    op: "clearReviewAll",
+    targets: [rows()[1], { ...rows()[2], turn: "stale" }],
+  });
+  assert.deepEqual(buckets(), [
+    "viewed",
+    "idle",
+    "review",
+    "interrupted",
+    "needs_you",
+  ]);
+  await handlers.act({ op: "clearReviewAll" });
+  assert.deepEqual(buckets(), [
+    "viewed",
+    "idle",
+    "idle",
+    "interrupted",
+    "needs_you",
+  ]);
+  await handlers.act({ op: "clearViewedAll" });
+  assert.deepEqual(buckets(), [
+    "idle",
+    "idle",
+    "idle",
+    "interrupted",
+    "needs_you",
+  ]);
+  assert.equal(writes.length, 4);
+  const [key, { marks }] = writes.at(-1);
+  assert.equal(key, "inbox.v2");
+  assert.equal(marks.length, 3);
+  assert.ok(marks.every(([, s]) => s.dismissed));
+});
+
+test("readLocalAvatar validates magic bytes, caches by mtime and ignores invalid files", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { readLocalAvatar } = await import("../src/collect.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "bot-hub-avatar-"));
+  try {
+    const cache = new Map();
+    assert.equal(readLocalAvatar(dir, cache), null);
+    writeFileSync(join(dir, "avatar.png"), "not-a-png");
+    assert.equal(readLocalAvatar(dir, cache), null);
+    const pngBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0,
+    ]);
+    writeFileSync(join(dir, "avatar.png"), pngBytes);
+    const first = readLocalAvatar(dir, cache);
+    assert.equal(first, "data:image/png;base64," + pngBytes.toString("base64"));
+    assert.equal(readLocalAvatar(dir, cache), first);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+import { sessionSummary, triageState } from "../src/model.mjs";
+test("snooze stays quiet on background completion and wakes on deadline or new hand-raise", () => {
+  const r = { turn: "1", bucket: "review" };
+  const t = triageState(r, {}, 10, { op: "snooze", until: 100 });
+  assert.equal(triageState(r, t, 99).snoozedUntil, 100);
+  // T3 semantics: a normal background completion does not break snooze early
+  assert.equal(
+    triageState({ ...r, turn: "2", bucket: "review" }, t, 20).snoozedUntil,
+    100,
+  );
+  assert.equal(triageState(r, t, 100).snoozedUntil, undefined);
+  for (const change of [
+    { bucket: "needs_you" },
+    { bucket: "interrupted" },
+    { turn: "2", bucket: "needs_you" },
+  ]) {
+    assert.equal(
+      triageState({ ...r, ...change }, t, 20).snoozedUntil,
+      undefined,
+    );
+  }
+  const settled = triageState(r, t, 20, { op: "settle" });
+  for (const change of [
+    { turn: "2" },
+    { bucket: "needs_you" },
+    { bucket: "working" },
+  ]) {
+    assert.equal(
+      triageState({ ...r, ...change }, settled, 30).settledTurn,
+      undefined,
+    );
+  }
+});
+test("workspace dots never skip a newer active tab to resurrect a historical project", () => {
+  const ago = Date.now() - 2 * 86400000;
+  const old = {
+    orcaSessionId: "old",
+    state: "done",
+    updatedAt: ago,
+    lastAssistantMessage: "old result",
+  };
+  const fresh = {
+    orcaSessionId: "new",
+    updatedAt: Date.now(),
+    state: "working",
+  };
+  const buckets = (agents) =>
+    assemble("local", { worktrees: [{ unread: true, agents }] }, [], []).map(
+      (row) => transition(row).bucket,
+    );
+  assert.deepEqual(buckets([old, fresh]), ["idle", "working"]);
+  assert.deepEqual(buckets([{ ...fresh, state: "waiting" }, old]), [
+    "needs_you",
+    "idle",
+  ]);
+  assert.deepEqual(buckets([{ ...old, unread: true }, fresh]), [
+    "review",
+    "working",
+  ]);
+  assert.deepEqual(
+    buckets([old, { ...fresh, state: "done", lastAssistantMessage: "new" }]),
+    ["idle", "review"],
+  );
+  // A real unread project does not expire just because it was completed yesterday.
+  assert.deepEqual(buckets([old]), ["review"]);
+});
+test("one summary keeps pinned delegates actionable, quiets triaged turns and restores them on wake", () => {
+  const rows = [
+    { bucket: "review", delegatedFrom: "A", pinned: true },
+    { bucket: "review", snoozedUntil: 100 },
+    { bucket: "working", settled: true },
+  ];
+  const result = sessionSummary(rows);
+  assert.equal(result.counts.review, 1);
+  assert.equal(result.counts.working, 0);
+  assert.equal(result.counts.idle, 2);
+  assert.equal(result.inboxIdle.length, 2);
+  delete rows[1].snoozedUntil;
+  delete rows[2].settled;
+  assert.equal(sessionSummary(rows).counts.review, 2);
+  assert.equal(sessionSummary(rows).counts.working, 1);
+});
+test("worker restores pin, snooze and settle alongside legacy marks", async (t) => {
+  const db = new Map(),
+    handlers = {};
+  const launch = () =>
+    start(
+      {
+        panels: { handle: (k, f) => (handlers[k] = f), post() {} },
+        commands: { register() {} },
+        events: { on: () => ({ dispose() {} }) },
+        host: { call: async () => {} },
+        storage: {
+          get: async (k) => db.get(k),
+          set: async (k, v) => db.set(k, v),
+        },
+        settings: {
+          get: async () => ({ includeRemoteEnvironments: false }),
+          onDidChange: () => ({ dispose() {} }),
+        },
+      },
+      () => async () => ({
+        bots: [{ name: "A" }],
+        worktrees: [],
+        workers: [],
+        agents: [],
+        items: [],
+        chats: ["a", "b"].map((id) => ({
+          id,
+          home: true,
+          state: "failed",
+          lastSaid: "API error",
+        })),
+      }),
+    );
+  let worker = launch();
+  t.after(() => worker.dispose());
+  await settle();
+  const [a, b] = handlers.state().rows;
+  await handlers.act({ ...a, op: "pin" });
+  await handlers.act({ ...a, op: "settle" });
+  const until = Date.now() + 60000;
+  await handlers.act({ ...b, op: "snooze", until });
+  worker.dispose();
+  worker = launch();
+  await settle();
+  const [x, y] = handlers.state().rows;
+  assert.ok(x.pinned && x.pinnedAt && x.settled);
+  assert.equal(x.bucket, "idle");
+  assert.equal(y.snoozedUntil, until);
+  await handlers.act({ ...x, op: "unsettle" });
+  await handlers.act({ ...x, op: "pin" });
+  await handlers.act({ ...y, op: "snooze", until: null });
+  const [u, v] = handlers.state().rows;
+  assert.ok(u.reactivated && !u.settled && !u.pinned);
+  assert.equal(v.snoozedUntil, null);
+});
+test("same Bot Home, duplicate titles, folded chat and item route by host and chat id", async () => {
+  const calls = [];
+  const host = {
+    async call(method, params) {
+      if (method === "workspace.open") {
+        assert.equal(params.workspaceId, "folder:bot");
+        return { opened: true };
+      }
+      assert.fail("unexpected host call: " + method);
+    },
+  };
+  const keys = new Set();
+  for (const env of ["local", "node-a", "node-c"]) {
+    const rows = assemble(
+      env,
+      {
+        worktrees: [
+          { worktreeId: "folder:bot", bot: "Bot", botHome: true },
+          {
+            worktreeId: "project",
+            bot: "Bot",
+            agents: [
+              {
+                orcaSessionId: "b",
+                terminalId: "wrong",
+                paneKey: "wrong-pane",
+              },
+            ],
+          },
+        ],
+      },
+      [],
+      [
+        {
+          name: "Bot",
+          chats: [
+            { id: "home", home: true },
+            { id: "a", title: "same" },
+            { id: "b", title: "same" },
+            { id: "child", delegatedFromSessionId: "b" },
+          ],
+          items: [
+            {
+              uid: "b",
+              status: "waiting",
+              chat: { id: "chat:orca_session_id:a" },
+            },
+            { uid: "none", status: "waiting" },
+          ],
+        },
+      ],
+    );
+    assert.equal(rows[3].parent, "b");
+    assert.deepEqual(
+      rows.slice(1, 4).map((r) => r.shortId),
+      ["a", "b", "child"],
+    );
+    for (const [i, row] of rows.entries()) {
+      keys.add(row.key);
+      const expected = ["home", "a", "b", "child", "a", ""][i];
+      const res = await openTarget(row, host, async (machine, args) => {
+        calls.push([machine, ...args]);
+        return { chatId: args[3], sessionId: args[3], bot: "Bot", focused: true };
+      });
+      assert.equal(res.focusedLocal, !!expected && env === "local");
+      assert.equal(res.focusedRemote, !!expected && env !== "local");
+      assert.equal(res.workspaceOpened, !expected);
+      if (expected)
+        assert.deepEqual(calls.pop(), [
+          env,
+          "bot",
+          "chats",
+          "open",
+          expected,
+          "--bot=Bot",
+          "--focus",
+        ]);
+      assert.deepEqual(calls, []);
+    }
+  }
+  assert.equal(keys.size, 18);
+});
+
+test("a workspace, wrong receipt or missing focus acknowledgement never proves chat focus", async () => {
+  const row = { ...root, env: "local", workspaceId: "folder:bot" };
+  const host = {
+    async call() {
+      return { agents: [] };
+    },
+  };
+  for (const receipt of [
+    { focused: true },
+    { focused: true, chatId: "other", sessionId: "a", bot: "Bot" },
+    { focused: true, chatId: "a" },
+    { focused: true, chatId: "a", bot: "other" },
+  ])
+    await assert.rejects(
+      openTarget(row, host, async () => receipt),
+      /receipt/,
+    );
+  for (const focused of [false, undefined]) {
+    const res = await openTarget(row, host, async () => ({
+      chatId: "a",
+      bot: "Bot",
+      focused,
+    }));
+    assert.equal(res.focusedLocal, false);
+    assert.equal(res.chatOpened, true);
+  }
+  const remote = await openTarget(
+    { ...row, env: "node-a" },
+    {
+      async call(method) {
+        return method === "workspace.open" ? { opened: true } : undefined;
+      },
+    },
+    async () => {
+      throw Error("请求超时");
+    },
+  );
+  assert.equal(remote.workspaceOpened, true);
+  assert.equal(remote.focusedLocal, false);
+  assert.equal(remote.chatOpened, false);
+  assert.match(remote.chatError, /超时/);
+});
+
+test("Home and side chats use one focused CLI call, with no host probes", async () => {
+  for (const home of [true, false]) {
+    const row = { ...root, home, env: "local", workspaceId: "folder:bot" };
+    const log = [];
+    const result = await openTarget(
+      row,
+      { call: (name) => log.push(name) },
+      async (env, args) => {
+        log.push([env, ...args]);
+        return { chatId: "chat:orca_session_id:a", bot: "Bot", focused: true };
+      },
+    );
+    assert.deepEqual(log, [
+      ["local", "bot", "chats", "open", "a", "--bot=Bot", "--focus"],
+    ]);
+    assert.ok(result.focusedLocal);
+    assert.equal(result.workspaceOpened, false);
+  }
+});
+
+test("paired chat opens first, then falls back exactly once to its raw folder", async () => {
+  for (const focused of [false, undefined, true]) {
+    const events = [];
+    const row = { ...root, workspaceId: "folder:original" };
+    const res = await openTarget(
+      row,
+      {
+        async call(name, args) {
+          events.push([name, args]);
+          return { opened: true };
+        },
+      },
+      async (env, args, signal) => {
+        assert.ok(signal instanceof AbortSignal);
+        events.push([env, ...args]);
+        return { chatId: "a", bot: "Bot", focused };
+      },
+    );
+    const expected = [
+      ["node-a", "bot", "chats", "open", "a", "--bot=Bot", "--focus"],
+    ];
+    if (!focused)
+      expected.push(["workspace.open", { workspaceId: "folder:original" }]);
+    assert.deepEqual(events, expected);
+    assert.equal(res.workspaceOpened, !focused);
+    assert.equal(res.focusedLocal, false);
+  }
+});
+
+test("a superseded paired reply cannot steal the new workspace", async () => {
+  const control = new AbortController();
+  const calls = [];
+  const job = openTarget(
+    { ...root, workspaceId: "folder:x" },
+    { call: (name) => calls.push(name) },
+    async () => ({ chatId: "a", focused: false }),
+    control.signal,
+  );
+  control.abort();
+  await assert.rejects(job, { name: "AbortError" });
+  assert.deepEqual(calls, []);
+});
+
+test("native folder chats, main checkouts and terminal panes use their own targets", async () => {
+  const rows = assemble(
+    "local",
+    {
+      worktrees: [
+        {
+          worktreeId: "folder:one",
+          workspaceKind: "folder-workspace",
+          repo: "Notes",
+          agents: [
+            {
+              orcaSessionId: "a",
+              conversationName: "native",
+              address: "orca_session_id:a",
+            },
+          ],
+        },
+        {
+          worktreeId: "main",
+          workspaceKind: "git",
+          isMainWorktree: true,
+          repo: "Repo",
+          path: "/main",
+          identity: { key: "real" },
+          agents: [{ orcaSessionId: "b", address: "term_b" }],
+        },
+        {
+          worktreeId: "alias",
+          workspaceKind: "git",
+          repo: "Repo",
+          path: "/main",
+          displayName: "generated",
+          agents: [{ orcaSessionId: "c" }],
+        },
+        {
+          worktreeId: "w",
+          workspaceKind: "git",
+          repo: "Repo",
+          path: "/w",
+          displayName: "feature",
+          agents: [{ orcaSessionId: "d", terminalId: "term_d" }],
+        },
+      ],
+    },
+    [],
+    [],
+  );
+  assert.deepEqual(
+    rows.map((r) => r.worktree),
+    [undefined, undefined, undefined, "feature"],
+  );
+  assert.equal(rows[0].title, "native");
+  assert.equal(rows[0].project, "Notes");
+  const events = [];
+  const host = {
+    async call(method, args) {
+      events.push([method, args]);
+      return { opened: true, focused: args.terminalId === "term_d" };
+    },
+  };
+  for (const r of rows)
+    await openTarget(r, host, () => assert.fail("unexpected CLI"));
+  assert.deepEqual(events, [
+    ["workspace.open", { workspaceId: "folder:one" }],
+    ["terminal.focus", { terminalId: "term_b" }],
+    ["workspace.open", { workspaceId: "identity:real" }],
+    ["workspace.open", { workspaceId: "alias" }],
+    ["terminal.focus", { terminalId: "term_d" }],
+  ]);
+});
+
+test("dynamic 6+4 roster, raw folders, per-Bot state and first snapshot unread counts", async () => {
+  const roster = {
+    local: ["Atlas", "Nova", "Pulse", "Orion", "Comet", "Luna"],
+    "node-a": ["Pixel", "Echo", "彗星", "星河"],
+  };
+  const poll = collector(
+    async (env, args) => {
+      const names = roster[env];
+      if (args[0] === "worktree") {
+        assert.ok(!args.includes("--since"));
+        return {
+          worktrees: names.map((bot) => ({
+            bot,
+            botHome: true,
+            worktreeId: "folder:" + bot,
+            unread: true,
+            agents: [
+              { orcaSessionId: bot + "-old", state: "done", updatedAt: 10 },
+              { orcaSessionId: bot, state: "done", updatedAt: 20 },
+            ],
+          })),
+        };
+      }
+      if (args[1] === "chats") {
+        const bot = args.at(-1).slice(6);
+        return {
+          chats: [
+            { id: bot, home: true, lastSaid: "answer" },
+            { id: bot + "-old", title: "older", lastSaid: "prior" },
+            { id: bot + "-live", title: "live", state: "working" },
+          ],
+        };
+      }
+      return {
+        bots: [
+          ...names.map((name) => ({ name })),
+          { name: "mirror", client: true },
+        ],
+        agents: [],
+        workers: [],
+        items: [{ number: 1, status: "needs-you" }],
+      };
+    },
+    (x) => x,
+  );
+  const hosts = await Promise.all(Object.keys(roster).map(poll));
+  for (const h of hosts) {
+    assert.deepEqual(h.names, roster[h.env]);
+    for (const name of h.names) {
+      const items = h.rows.filter((r) => r.name === name);
+      assert.ok(items.every((r) => r.workspaceId === "folder:" + name));
+      assert.deepEqual(
+        items.map((r) => transition(r).bucket),
+        ["review", "idle", "working", "needs_you"],
+      );
+    }
+  }
+  assert.equal(
+    hosts
+      .flatMap((h) => h.rows)
+      .filter((r) => transition(r).bucket === "review").length,
+    10,
+  );
+});
+
+test("explicit unread signals win and a new turn with an identical answer re-enters review", () => {
+  const first = transition(root);
+  assert.equal(first.bucket, "review");
+  const viewed = transition(root, first, 1, "view");
+  assert.equal(transition(root, viewed, 2).bucket, "viewed");
+  assert.equal(transition({ ...root, updated: 2 }, viewed, 3).bucket, "review");
+  for (const reply of ["", "NO_REPLY", "  "])
+    assert.notEqual(
+      transition({ ...root, home: true, reply }).bucket,
+      "review",
+    );
+  assert.equal(transition({ ...root, unread: false }).bucket, "idle");
+  assert.equal(transition({ ...root, outcome: "cancellation" }).bucket, "idle");
+  assert.equal(transition({ ...root, state: "needs_you" }).bucket, "needs_you");
+});
+
+test("an explicit tab dot owns its workspace dot and a reclaimable dispatch is not running", () => {
+  const agents = ["a", "b"].map((orcaSessionId, i) => ({
+    orcaSessionId,
+    state: "done",
+    updatedAt: i + 1,
+  }));
+  const rows = assemble(
+    "local",
+    { worktrees: [{ unread: true, agents }] },
+    [],
+    [
+      {
+        name: "Any",
+        chats: [
+          { id: "a", unread: true, lastSaid: "first" },
+          { id: "b", lastSaid: "second" },
+        ],
+        items: [],
+      },
+    ],
+    [{ state: "succeeded", liveness: "live", terminalState: "reclaimable" }],
+  );
+  assert.deepEqual(
+    rows.map((r) => transition(r).bucket),
+    ["review", "idle"],
+  );
+});
+
+test("each refresh posts a complete snapshot, retaining the previous board while a host is pending", async (t) => {
+  const handlers = {},
+    posts = [],
+    status = [];
+  let release;
+  const worker = start(
+    {
+      panels: {
+        handle: (k, f) => (handlers[k] = f),
+        post: (k, data) => posts.push(data),
+      },
+      commands: { register() {} },
+      events: { on: () => ({ dispose() {} }) },
+      storage: { get: async () => [] },
+      settings: {
+        get: async () => ({}),
+        onDidChange: () => ({ dispose() {} }),
+      },
+      host: { call: async (name) => status.push(name) },
+    },
+    () => async (env, args) => {
+      if (!env) return { environments: [{ name: "node-a", id: "node-a" }] };
+      if (env === "node-a" && args[0] === "worktree")
+        await new Promise((resolve) => (release = resolve));
+      return {
+        bots: [{ name: env }],
+        worktrees: [],
+        agents: [],
+        workers: [],
+        chats: [{ id: "abc", home: true }],
+        items: [],
+      };
+    },
+  );
+  t.after(() => worker.dispose());
+  await settle();
+  assert.equal(posts.length, 0);
+  release();
+  await settle();
+  assert.equal(posts.length, 1);
+  assert.deepEqual(
+    posts[0].rows.map((r) => r.env),
+    ["local", "node-a"],
+  );
+  handlers.refresh();
+  await settle();
+  assert.equal(handlers.state(), posts[0]);
+  release();
+  await settle();
+  assert.equal(posts.length, 2);
+  assert.deepEqual(status, ["statusBar.update"]);
+});
+
+test("P1-04 real item statuses, legacy aliases and terminal markers take precedence over assignment", () => {
+  for (const kind of ["owner", "bot", undefined]) {
+    const statuses = [
+      "planned",
+      "working",
+      "waiting",
+      "needs_you",
+      "in_progress",
+      "needs-you",
+      "done",
+      "canceled",
+      "cancelled",
+      "closed",
+    ];
+    const items = statuses.map((status, index) => ({
+      number: index + 1,
+      title: status,
+      status,
+      assignee: kind ? { kind } : undefined,
+    }));
+    const rows = assemble(
+      "local",
+      { worktrees: [] },
+      [],
+      [
+        {
+          name: "Atlas",
+          chats: [],
+          items: [
+            ...items,
+            ...items.map((r) => ({
+              ...r,
+              number: r.number + 10,
+              closedAt: 1,
+            })),
+          ],
+        },
+      ],
+    );
+    assert.deepEqual(
+      rows.map((r) => r.id),
+      [1, 2, 3, 4, 5, 6],
+    );
+    assert.deepEqual(
+      rows.map((r) => transition(r).bucket),
+      kind === "owner"
+        ? Array(6).fill("needs_you")
+        : ["idle", "working", "working", "needs_you", "working", "needs_you"],
+    );
+    assert.ok(rows[0].planned);
+    assert.notEqual(rows[0].state, "working");
+    const summary = sessionSummary(
+      rows.map((r) => ({ ...r, bucket: transition(r).bucket })),
+    );
+    assert.equal(summary.counts.working, kind === "owner" ? 0 : 3);
+    assert.ok([...summary.rows, ...summary.inboxIdle].some((r) => r.planned));
+  }
+});
+
+for (const env of ["local", "paired"])
+  test("P1-07 /clear preserves the verified root on " + env, async () => {
+    const row = { env, id: "root", isBot: true, name: "Atlas" };
+    const host = { call: () => assert.fail("no workspace fallback") };
+    const focus = env === "local" ? "focusedLocal" : "focusedRemote";
+    const receipt = {
+      chatId: "root",
+      sessionId: "successor",
+      bot: "Atlas",
+      focused: true,
+    };
+    for (const result of [
+      receipt,
+      { sessionId: "orca_session_id:root", bot: "Atlas", focused: true },
+    ]) {
+      const opened = await openTarget(
+        { ...row, workspaceId: "folder" },
+        host,
+        async () => result,
+      );
+      assert.ok(opened[focus] && opened.chatOpened && !opened.workspaceOpened);
+      assert.equal(opened.chatId, "root");
+    }
+    for (const result of [
+      null,
+      {},
+      { ...receipt, chatId: "other", sessionId: "root" },
+      { ...receipt, bot: "other" },
+      { ...receipt, chatId: "", sessionId: "root" },
+      { sessionId: "successor", bot: "Atlas", focused: true },
+    ])
+      await assert.rejects(
+        openTarget(row, host, async () => result),
+        /receipt/,
+      );
+    for (const focused of [false, undefined, "true"])
+      assert.equal(
+        (await openTarget(row, host, async () => ({ ...receipt, focused })))[
+          focus
+        ],
+        false,
+      );
+  });

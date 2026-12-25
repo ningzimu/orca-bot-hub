@@ -1,0 +1,234 @@
+<p align="center">
+  <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<h1 align="center">Bot Hub for Orca</h1>
+
+<p align="center">
+  Keep every bot chat and project workspace across your local and paired machines in one Orca sidebar—never miss a reply waiting on your decision, jump straight back into context, and safely clean up old side chats.
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg"></a>
+  <img alt="Orca >= 1.4.291" src="https://img.shields.io/badge/Orca-%3E%3D1.4.291-1f6feb">
+  <img alt="UI Languages: EN / zh-CN" src="https://img.shields.io/badge/UI-EN%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-0f766e">
+</p>
+
+<p align="center">
+  <img src="docs/cover.webp" alt="Bot Hub with the Inbox, Sessions tree and Courtyard side by side using demo data." width="100%">
+</p>
+
+---
+
+## Why Bot Hub?
+
+- **Stop tab-hopping just to see who finished**
+  When multiple bots and project worktrees are running—often split across a work laptop and a home machine—it is easy to miss who is blocked waiting on your decision or who hit an error. **Inbox** floats everything that needs you to the top while active and finished sessions stay tucked underneath, so you can clear your queue down to `Inbox Zero`.
+- **Jump straight back into context without digging**
+  Bot home chats, side chats, open items, and project worktrees stay in a stable per-machine layout in **Sessions**—no jumping rows every time a status updates. Narrow down to one machine or just Bots / Projects, and Bot Hub remembers your view the next time you open the sidebar.
+- **Clean up old side chats without killing live work**
+  Finished side chats pile up fast, yet closing them by hand feels risky. Right-click to close a single side chat right away, or sweep chats older than 3 or 7 days after confirming a summary dialog showing the machine, bot, age threshold, and count. Active or waiting chats are automatically protected, and Orca always preserves history so you can reopen any chat later.
+- **Glance at the whole picture without missing urgent alerts**
+  Want an ambient overview off to the side? Switch to the day/night **Forest Courtyard** to see at a glance who needs input, who is working, and who is free. Even when you filter the panel down to a single machine or search query, Orca's bottom status bar always totals urgent items across every connected host.
+
+*Works out of the box on a single machine (the machine dropdown hides automatically) and adds paired hosts as soon as you connect them. UI, status bar, and notifications support English and Simplified Chinese, following Orca's language automatically.*
+
+---
+
+## Three Views, Three Daily Rhythms
+
+All three views share one top bar with a machine filter, a scope switch (`All` / `Bots` / `Projects`), instant search, and six live status counters (`Needs you`, `Error`, `Working`, `New replies`, `Idle`, `Read`) that update with your current filter.
+
+| View | Role | Reach for it when you want to… |
+| --- | --- | --- |
+| **1. Inbox** *(default)* | Unified triage queue | Act on replies waiting for a decision, pin active threads, snooze what can wait, and work down to `Inbox Zero` |
+| **2. Sessions** | Machine → Bot / Project tree | Locate a specific bot home chat, side chat, open item, git worktree, or worker, and close old side chats safely |
+| **3. Courtyard** | Four-zone live overview | Keep a calm visual pulse on who needs attention, who has been read, who is working, and which bots are ready |
+
+### 1. Inbox *(Default)*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/inbox-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/inbox-light.webp">
+  <img alt="Pinned replies and requests above working, snoozed and completed sessions in Inbox." src="docs/screenshots/inbox-light.webp" width="100%">
+</picture>
+
+<details>
+<summary>Compare Light and Dark Inbox screenshots</summary>
+
+| Light | Dark |
+| --- | --- |
+| [![Inbox light mode](docs/screenshots/inbox-light.webp)](docs/screenshots/inbox-light.webp) | [![Inbox dark mode](docs/screenshots/inbox-dark.webp)](docs/screenshots/inbox-dark.webp) |
+
+</details>
+
+- **Decisions first, noise at the bottom**: Pinned threads stay on top, followed by items waiting on your input, interruptions, and new replies. When nothing needs you, Inbox settles into `Inbox Zero`.
+- **Bottom-docked shelves**: `Working`, `Snoozed`, and `Done` stay neatly tucked at the bottom (`Done` collapses to a single summary line). When you search or filter and only bottom items match, they lift straight to the top.
+- **Snooze or mark done without missing real updates**: Snooze low-priority threads (`In 30m`, `In 1h`, `In 3h`, or `Tomorrow 9:00`) to stay quiet until later—while a fresh `Needs you` or error still wakes the thread early. Marking a thread `Done` only clears it from your local inbox without closing official Orca items, and brings it back if a new reply arrives.
+- **No accidental clicks**: If a background update shifts rows just as you move to click, moved rows pause briefly so you do not open the wrong conversation.
+
+### 2. Sessions
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/tree-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/tree-light.webp">
+  <img alt="Local and paired Atlas chats with project workspaces in the Sessions tree." src="docs/screenshots/tree-light.webp" width="100%">
+</picture>
+
+<details>
+<summary>Compare Light and Dark Sessions screenshots</summary>
+
+| Light | Dark |
+| --- | --- |
+| [![Sessions tree light mode](docs/screenshots/tree-light.webp)](docs/screenshots/tree-light.webp) | [![Sessions tree dark mode](docs/screenshots/tree-dark.webp)](docs/screenshots/tree-dark.webp) |
+
+</details>
+
+- **Stable layout for muscle memory**: Bots and project repositories stay grouped per machine in a consistent order instead of jumping around on every status update. Duplicate bot names across machines stay cleanly separated.
+- **One-click focus across machines**: Click any local chat or terminal to jump right to it. For paired machines, Bot Hub focuses remotely when possible—or opens the mirrored workspace locally with a bottom preview bar (snippet + short ID) so you can spot the exact tab.
+- **Safe side-chat cleanup** *(requires Orca `1.4.321+` on both machines)*: Right-click a side chat to close it directly, or right-click a bot header to sweep chats older than **3 days** or **7 days** after confirming a summary dialog. Active, waiting, and home chats are protected automatically, and closed chats remain reopenable in Orca's history.
+
+### 3. Courtyard
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/courtyard-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/courtyard-light.webp">
+  <img alt="Bots grouped by activity across four areas of the forest courtyard." src="docs/screenshots/courtyard-light.webp" width="100%">
+</picture>
+
+<details>
+<summary>Compare Light and Dark Courtyard screenshots</summary>
+
+| Light | Dark |
+| --- | --- |
+| [![Courtyard light mode](docs/screenshots/courtyard-light.webp)](docs/screenshots/courtyard-light.webp) | [![Courtyard dark mode](docs/screenshots/courtyard-dark.webp)](docs/screenshots/courtyard-dark.webp) |
+
+</details>
+
+- **Day & night scenes**: Automatically switches between daylight and nighttime forest courtyard artwork to match Orca's light or dark theme.
+- **Four intuitive zones**: **Needs attention** (with one-click **Read all** and **Retry**), **Read** (auto-clears after you move on, or click **Clear**), **Working** (live active bots and project sessions), and **Ready** (idle bots waiting for the next task).
+- **Automatic pagination**: Crowded zones paginate cleanly while keeping zone totals and batch actions accurate across every matching page.
+
+---
+
+## Quick Installation
+
+### Requirements
+- **Orca Desktop** (`>= 1.4.291`; **Orca `1.4.321+`** on both local and target machines to use side-chat closing).
+- Works on a single machine out of the box; paired machines are optional.
+
+*(On Linux, replace `orca` below with `orca-ide`; on Windows, use `orca.exe`.)*
+
+### Option A: Orca Community Catalog
+Once listed, search for **Bot Hub for Orca** in Orca's plugin catalog, or install via CLI:
+
+```sh
+orca plugin install ningzimu.bot-hub --catalog community
+```
+
+### Option B: Install directly from GitHub
+
+```sh
+orca plugin install https://github.com/ningzimu/orca-bot-hub
+```
+
+### Option C: Install from a local clone
+
+```sh
+git clone https://github.com/ningzimu/orca-bot-hub.git
+cd orca-bot-hub
+orca plugin install .
+```
+
+On first install, Orca shows the plugin's requested permissions and a confirmation fingerprint—follow the CLI prompt with `--approve <fingerprint>` to finish enabling it. To update or remove later:
+
+```sh
+orca plugin list
+orca plugin update <plugin-key>
+orca plugin uninstall <plugin-key>
+```
+
+> [!NOTE]
+> If you switch from a local install (`local.bot-hub`) to a GitHub or catalog install (`ningzimu.bot-hub`), uninstall the earlier copy first so you do not get duplicate notifications.
+
+---
+
+## Quick Actions & Shortcuts
+
+| Where | Action | Result |
+| --- | --- | --- |
+| Any Inbox or Sessions row | **Click** | Jump straight to that chat or terminal |
+| Any Inbox or Sessions row | **Right-click** | Pin, Mark done, Snooze (`30m` / `1h` / `3h` / `Tomorrow 9:00`), Resume if interrupted, Copy ID / latest reply / path / branch, or Close side chat |
+| Sessions bot header | **Right-click** | Sweep side chats older than **3 days** or **7 days** |
+| Focused Inbox row | `Enter` / `Space` | Open the selected session |
+| Context menu | `↑` / `↓`, `Enter` | Navigate and trigger menu items |
+| Anywhere in the panel | `Escape` | Close menus, snooze picker, confirmation dialog, or remote preview bar |
+| Orca Command Palette | **Open and refresh Bot Hub** / **Refresh Bot Hub** | Jump to the sidebar or trigger a manual refresh |
+
+---
+
+## Settings
+
+Adjust these anytime under **Orca Settings → Plugins → Bot Hub for Orca**:
+
+| Setting | Default | What it controls |
+| --- | --- | --- |
+| **Language** (`language`) | `Follow Orca` (`auto`) | Switch between following Orca's language, English, or Simplified Chinese |
+| **Hide names and session details in notifications** (`hideNotificationDetails`) | `Off` | Show generic desktop alerts without machine names, bot names, or chat titles |
+| **Notify on interruptions and requests for input** (`notifyOnNeedsYou`) | `On` | Send a desktop alert when a session needs your decision or hits an error |
+| **Notify when a top-level bot finishes** (`notifyOnDone`) | `On` | Send a desktop alert when a top-level bot finishes working (muted while snoozed) |
+| **Include paired machines** (`includeRemoteEnvironments`) | `On` | Aggregate bots and projects from your paired Orca machines |
+| **Paired machine names** (`remoteEnvironmentsFilter`) | *(blank = all)* | Comma-separated machine names (case-sensitive) if you only want to show specific paired hosts |
+| **Show custom bot avatars** (`preferCustomAvatar`) | `On` | Display your bots' custom avatars instead of built-in geometric icons |
+| **Fetch avatars over SSH** (`fetchRemoteAvatars`) | `Off` | Opt-in: load custom avatars for paired machines over passwordless SSH (uses each machine's name as the SSH host alias) |
+| **Refresh interval** (`pollIntervalSeconds`) | `5` seconds (`3`–`60`) | How often Bot Hub refreshes in the background |
+| **Orca CLI executable** (`orcaCliPath`) | *(auto-detect)* | Optional absolute path if Orca CLI is installed in a custom location |
+
+---
+
+## Privacy & Safety at a Glance
+
+- **Read-only by default**: Background refresh only reads status from your local Orca and paired machines—it never sends messages, opens tabs, or closes chats on its own.
+- **No external servers or analytics**: Bot Hub never sends your data to any developer server or third-party tracking service.
+- **Remote SSH avatars are off by default**: Bot Hub never invokes `ssh` unless you manually turn on **Fetch avatars over SSH**.
+- **Write actions wait for your click**: Focusing a chat, resuming an interrupted session, closing side chats, and copying text only happen when you explicitly click.
+
+For the full capability list, local storage lifecycle, network boundaries, and vulnerability reporting, see [SECURITY.md](SECURITY.md).
+
+---
+
+## FAQ & Troubleshooting
+
+- **Why don't I see a machine dropdown?**
+  It hides automatically when only your local machine is connected. Once you pair another machine in Orca, it appears automatically.
+- **Why do remote bots show geometric icons instead of custom avatars?**
+  **Fetch avatars over SSH** is off by default for privacy. Turn it on in plugin settings and make sure `ssh <machine-name>` works without an interactive password prompt.
+- **Why does "Close side chat" ask me to upgrade?**
+  Closing side chats requires **Orca `1.4.321+`** on both your local machine and the target paired machine. All other features continue working on older versions.
+- **Clicking a paired bot's side chat opened the workspace instead of the exact tab—why?**
+  Orca cannot always focus a remote sub-tab directly from the local window. Use the bottom preview bar's snippet and 8-character short ID to pick the exact tab in Orca's header.
+- **Bot Hub says it cannot find the Orca CLI**
+  Make sure Orca Desktop is installed, or set **Orca CLI executable** in plugin settings to the full path of your Orca CLI (`orca-ide` or `~/.orca/cli/bin/orca` on Linux; native `orca.exe` on Windows).
+
+---
+
+## Acknowledgments & Links
+
+Its design and documentation structure were inspired by several community projects:
+
+- [**`catalinatCore/orca-bot-tabs`**](https://github.com/catalinatCore/orca-bot-tabs) (MIT) — inspired fast cross-machine bot chat focusing
+- [**`rmrfmybrain/orca-session-tree`**](https://github.com/rmrfmybrain/orca-session-tree) (MIT) — inspired the project/worktree session tree layout
+- [**`renzheng0415/orca-bot-garden`**](https://github.com/renzheng0415/orca-bot-garden) (MIT) — inspired the four-zone visual status overview
+- [**`pingdotgg/t3code`**](https://github.com/pingdotgg/t3code) (MIT) & **Linear Inbox** — inspired the inbox triage workflow and bottom-docked `Working` / `Snoozed` / `Done` shelves
+- [**`CherryLover/orca-usage-panel`**](https://github.com/CherryLover/orca-usage-panel) (MIT) — reference for bilingual Orca plugin documentation and privacy disclosure
+
+**More documentation:**
+- Security model & privacy details: [SECURITY.md](SECURITY.md)
+- Visual assets & provenance: [docs/ASSETS.md](docs/ASSETS.md)
+- Release history: [CHANGELOG.md](CHANGELOG.md)
+- Contributing & local testing: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Engineering invariants for AI coding agents: [AGENTS.md](AGENTS.md)
+
+### License
+
+[MIT](LICENSE) © 2026 ningzimu

@@ -1,0 +1,50 @@
+# Security Policy
+
+## Supported Versions
+
+| Version | Supported |
+| --- | --- |
+| `0.1.x` | Yes |
+
+## Security Model & Trust Boundaries
+
+Bot Hub for Orca executes as an Orca `trusted-worker` (a local Node.js process under the current OS user) and declares six manifest capabilities (`storage:own`, `settings:own`, `notifications:show`, `workspace:read`, `workspace:write`, `agent:read`).
+
+Key design invariants and boundaries:
+
+- **Fail-closed settings gating**: Before initial settings are confirmed, or when the latest `settings.get()` read fails or returns invalid setting types (such as non-boolean privacy/notification flags, non-string paths/filters, or a non-finite poll interval), Bot Hub pauses polling, avatar fetches, and notifications, displays a warning, and retries until valid settings load, then rebuilds a silent baseline. Stale out-of-order responses from earlier reads are safely discarded.
+- **No plugin telemetry or external author servers**: Bot Hub itself never sends data to author-hosted endpoints or third-party analytics services. Normal network traffic is limited to Orca's own paired-machine CLI channel, optional user-enabled SSH avatar fetches, and downstream host/model-provider requests when the user explicitly clicks **Resume**.
+- **Read-only background polling & local CLI roster scope**: Background polling invokes read-only Orca CLI subcommands (`environment list`, `worktree ps`, `agent list`, `bot list`, `bot chats`, `bot item list`, and local `orchestration worker-list`). Setting `includeRemoteEnvironments: false` stops the plugin's own remote environment discovery (`environment list`) and all per-host `--environment=<id>` polling; keeping remote environments enabled while narrowing `remoteEnvironmentsFilter` still queries `environment list` to discover paired hosts and then restricts subsequent per-host polling to matching machines. In both cases, Orca's local `orca bot list` CLI (e.g. `v1.4.321`) still queries paired machines' bot rosters in parallel by default; Bot Hub discards excluded remote rows on receipt.
+- **Opt-in SSH avatar fetching & temp thumbnails**: `fetchRemoteAvatars` is `false` by default. When explicitly enabled, it uses `ssh -o BatchMode=yes -o ConnectTimeout=2 -o StrictHostKeyChecking=yes` with an unambiguous paired machine name (capped at 2 concurrent SSH requests per host, never prompting interactively or accepting unknown host keys). When `preferCustomAvatar` is enabled and an avatar exceeds 120 KB, macOS `sips` (locally, or remotely over SSH) may briefly create a temporary JPEG in the OS temp directory and removes it immediately after reading.
+- **Automatic local writes vs. user-triggered session/clipboard writes**:
+  - Automatic plugin updates are limited to Orca status bar updates, desktop notifications (per user settings), and three local `storage:own` keys: `inbox.v2` (triage/read state with viewed timestamps and dismissed flags keyed by `[envId, botOrProjectName, kind, sessionOrItemId]`, falling back to the row ID when no display name is present, without storing full chat transcripts; orphans pruned after 7 days missing in full online polls), `locale` (detected UI locale), and `filters.v1` (scope and machine selection only, never search text or status filters).
+  - Latest prompts, replies, and item descriptions returned by the CLI are held in worker/panel memory snapshots while running.
+  - All session/host write actions (open/focus, `agent send` resume, `bot chats close`) and clipboard writes require explicit user clicks.
+- **Protected side-chat closing (plugin pre-flight + host enforcement)**:
+  - **Plugin pre-flight**: Both single **Close side chat** and 3/7-day batch cleanup verify the user-observed `lastActivityAt` timestamp against a fresh roster before sending `bot chats close`, actively block `working` and `needs_you` chats (also disabled in the UI menu) as well as offline/stale/unverified rows, and reject execution if activity changed after clicking.
+  - **Batch-only extra guards**: 3/7-day batch cleanup additionally requires explicit confirmation and skips Home chats, `interrupted` / `error` chats, and chats without a valid activity timestamp (manual single close permits closing an `interrupted` side chat).
+  - **Host-level guard**: Orca `bot chats close` (verified `1.4.321+` on both local and target hosts before calling) enforces its own refusal rules for home chats, open items, running workers, unread mail, pending requests, working/waiting chats, automations, external channels, group/teammate/worker chats, and currently viewed chats.
+- **CLI path hygiene**: An explicit `orcaCliPath` must be an absolute path to an executable (and `.exe` on Windows, rejecting `.cmd`/`.bat`) and never silently falls back to another binary; inherited `ORCA_ENVIRONMENT` and `ORCA_PAIRING_CODE` environment variables are stripped before invoking the CLI.
+
+## Reporting a Vulnerability
+
+**Please do not report security vulnerabilities in public GitHub issues.**
+
+Instead, please report them privately via GitHub Security Advisories:
+
+- Open a private vulnerability report at: `https://github.com/ningzimu/orca-bot-hub/security/advisories/new`
+
+Please include:
+- A clear description of the vulnerability and potential impact
+- Reproduction steps or a minimal proof of concept
+- Affected plugin version, Orca version, and operating system
+
+We will acknowledge receipt as soon as possible and coordinate a fix and disclosure timeline with you.
+
+## Privacy Reminder for Public Bug Reports
+
+When opening a public issue or PR, **never** include:
+- Raw chat transcripts or bot replies
+- Unredacted screenshots containing real sessions, workspace paths, or machine names
+- Authentication tokens, SSH configurations, or Orca pairing codes
+- Raw plugin storage dumps or `npm run smoke -- --names` output

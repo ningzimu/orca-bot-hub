@@ -1,0 +1,19 @@
+{
+  "name": "orca-bot-hub",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "test:layout": "node tests/layout.mjs",
+    "smoke": "node scripts/smoke-local.mjs",
+    "demo": "node scripts/demo.mjs"
+  },
+  "description": "Browse bot chats and project sessions across paired machines. Triage replies in one inbox or monitor live status in the courtyard.",
+  "license": "MIT",
+  "repository": "https://github.com/ningzimu/orca-bot-hub",
+  "author": "ningzimu",
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

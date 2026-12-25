@@ -1,0 +1,1565 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { setImmediate as flush } from "node:timers/promises";
+import { randomBytes } from "node:crypto";
+import activate, { start, deactivate, openTarget } from "../src/worker.mjs";
+import { cli, collector } from "../src/collect.mjs";
+import {
+  assemble,
+  interrupted,
+  transition,
+  sessionSummary,
+  triageState,
+} from "../src/model.mjs";
+import { loadInbox, packInbox } from "../src/storage.mjs";
+import { messages } from "../src/i18n.mjs";
+
+const side = {
+  id: "chat1",
+  home: false,
+  title: "Side",
+  state: "done",
+  lastActivityAt: 1,
+  lastSaid: "OK",
+  unread: true,
+};
+const localKey = JSON.stringify(["local", "A", "chat", "chat1"]);
+const remote = (id) => ({ environments: [{ name: "node-a", id }] });
+const empty = () => ({
+  bots: [],
+  worktrees: [],
+  agents: [],
+  workers: [],
+  chats: [],
+  items: [],
+});
+function setup(t, overrides = {}) {
+  const rpc = {},
+    events = {},
+    posts = [],
+    calls = [],
+    writes = [],
+    hostCalls = [];
+  const fixture = {
+    db: new Map(),
+    discovery: { environments: [] },
+    chats: [{ ...side }],
+    ...overrides,
+  };
+  const api = {
+    panels: {
+      handle: (key, fn) => {
+        rpc[key] = fn;
+      },
+      post: (name, data) => posts.push(data),
+    },
+    commands: { register() {} },
+    events: {
+      on: (key, fn) => {
+        events[key] = fn;
+        return { dispose: () => delete events[key] };
+      },
+    },
+    host: {
+      call: async (name, args) => {
+        hostCalls.push([name, args]);
+        return { opened: true };
+      },
+    },
+    settings: {
+      get: async () =>
+        fixture.readSettings
+          ? fixture.readSettings()
+          : { language: "zh-CN", pollIntervalSeconds: 60 },
+      onDidChange(fn) {
+        fixture.configure = fn;
+        return { dispose() {} };
+      },
+    },
+    storage: {
+      get: async (key) => fixture.db.get(key),
+      set: async (key, value) => {
+        if (fixture.fail) throw Error("quota");
+        writes.push([key, value]);
+        fixture.db.set(key, value);
+      },
+    },
+  };
+  function launch() {
+    const w = start(api, () => async (id, args, signal) => {
+      calls.push({ id, args, signal });
+      if (!id)
+        return fixture.discover ? fixture.discover(signal) : fixture.discovery;
+      if (args[0] === "status") return { runtime: { appVersion: "1.4.321" } };
+      const result = await fixture.intercept?.(id, args, signal);
+      if (result !== undefined) return result;
+      return {
+        ...empty(),
+        bot: "A",
+        bots: [{ name: "A" }],
+        chats: fixture.chats,
+      };
+    });
+    t.after(() => w.dispose());
+    return w;
+  }
+  return Object.assign(fixture, {
+    rpc,
+    events,
+    posts,
+    calls,
+    writes,
+    hostCalls,
+    notices: () =>
+      hostCalls
+        .filter(([op]) => op === "notifications.show")
+        .map(([, data]) => data),
+    api,
+    launch,
+    row: (id = "chat1", env = "local") =>
+      [...rpc.state().rows, ...rpc.state().inboxIdle].find(
+        (r) => r.env === env && r.id === id,
+      ),
+    refresh: async () => {
+      rpc.refresh();
+      await flush();
+    },
+    worker: launch(),
+  });
+}
+
+test("P0-2 malformed storage entries are contained, valid siblings restore and refresh", async (t) => {
+  const cases = [
+    [{}, [null]],
+    [[null, {}], [[localKey, null]]],
+    [null, 42],
+    [[[localKey, { bucket: "viewed", turn: 3 }]], [[localKey, []]]],
+  ];
+  for (const [marks, triage] of cases) {
+    const f = setup(t, {
+      db: new Map([
+        ["marks", marks],
+        ["triage", triage],
+      ]),
+    });
+    await flush();
+    assert.equal(f.row().bucket, "review");
+    await f.refresh();
+    assert.equal(f.row().pinned, false);
+  }
+  const db = new Map([
+    [
+      "triage",
+      [
+        null,
+        [
+          localKey,
+          {
+            pinnedAt: 1,
+            snoozedUntil: "forever",
+            settledTurn: true,
+            unknown: 1,
+          },
+        ],
+      ],
+    ],
+  ]);
+  const f = setup(t, { db });
+  await flush();
+  assert.equal(f.row().pinned, true);
+  assert.equal(f.row().bucket, "review");
+  db.get = () => {
+    throw Error("storage unavailable");
+  };
+  f.launch();
+  await flush();
+  assert.match(f.rpc.state().warning, /读取失败/);
+  assert.equal(f.row().bucket, "review");
+});
+
+test("P0-3 invalid discovery is atomic, preserves the old machine and later recovers", async (t) => {
+  const f = setup(t, { discovery: remote("one") });
+  await flush();
+  for (const dirty of [
+    {},
+    null,
+    { environments: null },
+    { environments: [null] },
+    remote(""),
+    { environments: [{ name: "node-a", id: "other" }, {}] },
+    { environments: [{ name: 3, id: "two" }] },
+  ]) {
+    f.discovery = dirty;
+    await f.refresh();
+    assert.equal(f.row("chat1", "node-a").envId, "one");
+    assert.match(f.rpc.state().warning, /发现失败/);
+  }
+  f.discovery = remote("two");
+  await f.refresh();
+  assert.equal(f.row("chat1", "node-a").envId, "two");
+  assert.equal(f.rpc.state().warning, "");
+});
+
+test("F1 old snooze/done actions cannot hide a new turn or same-turn hand-raise", async (t) => {
+  const f = setup(t, { chats: [{ ...side, state: "working" }] });
+  await flush();
+  const old = f.row();
+  f.chats[0].state = "waiting";
+  await f.refresh();
+  assert.equal(f.row().turn, old.turn);
+  for (const op of ["snooze", "settle", "done"]) {
+    for (const row of [old, { ...f.row(), turn: "stale" }, { key: old.key }])
+      await assert.rejects(
+        f.rpc.act({ ...row, op, until: Date.now() + 60000 }),
+        /更新/,
+      );
+  }
+  assert.equal(f.row().bucket, "needs_you");
+});
+
+test("F2 envId scopes cache, stale polls, triage, item lookup and navigation across a same-name rebind", async (t) => {
+  const slow = Promise.withResolvers();
+  let block = false;
+  const f = setup(t, {
+    discovery: remote("old"),
+    intercept: async (id, args) => {
+      if (block && id === "old" && args[0] === "worktree") await slow.promise;
+      if (args[1] === "item")
+        return {
+          items: [
+            {
+              uid: "i",
+              number: 1,
+              status: "needs-you",
+              title: id,
+              chat: { id: "chat:orca_session_id:chat1" },
+            },
+          ],
+        };
+      if (args[2] === "open")
+        return { chatId: "chat1", bot: "A", focused: true };
+    },
+  });
+  await flush();
+  const old = f.row("chat1", "node-a");
+  await f.rpc.act({ ...old, op: "pin" });
+  block = true;
+  f.discovery = remote("new");
+  await f.refresh();
+  assert.equal(f.row("chat1", "node-a").pinned, false);
+  const item = f.row("i", "node-a");
+  assert.match(item.title, /new/);
+  assert.equal(item.reply, "OK");
+  assert.equal(item.chatId, "chat1");
+  assert.equal(item.envId, "new");
+  await assert.rejects(f.rpc.act({ ...old, op: "open" }), /变化/);
+  await f.rpc.act({
+    ...item,
+    op: "open",
+    expectedChatId: "orca_session_id:chat1",
+  });
+  assert.equal(f.calls.at(-1).id, "new");
+  slow.resolve();
+  await flush();
+  assert.equal(f.row("chat1", "node-a").envId, "new");
+  assert.equal(f.rpc.avatar({ envId: "old", name: "A" }).url, "");
+});
+
+test("F3 explicit, batch and auto-expiry clear active turns and persist together", async (t) => {
+  const f = setup(t);
+  await flush();
+  for (const op of ["clear", "clearReviewAll", "clearViewedAll", "expiry"]) {
+    f.chats[0].lastActivityAt++;
+    await f.refresh();
+    await f.rpc.act({ ...f.row(), op: "unsettle" });
+    assert.ok(f.row().reactivated);
+    if (op === "clearViewedAll" || op === "expiry") {
+      await f.rpc.act({ ...f.row(), op: "view" });
+      assert.equal(f.row().reactivated, false);
+      await f.rpc.act({ ...f.row(), op: "unsettle" });
+    }
+    if (op === "expiry") {
+      const now = Date.now();
+      const clock = t.mock.method(Date, "now", () => now + 181000);
+      await f.refresh();
+      clock.mock.restore();
+    } else await f.rpc.act({ ...f.row(), op, targets: [f.row()] });
+    assert.equal(f.row().reactivated, false);
+    assert.equal(f.row().bucket, "idle");
+    const saved = f.db.get("inbox.v2");
+    assert.equal(saved.triage.length, 0);
+    assert.equal(saved.marks[0][1].dismissed, true);
+  }
+});
+
+test("F4 explicit errors wake settled turns while silence, cancellation and dismiss stay quiet", () => {
+  for (const state of ["failed", "interrupted", "error"]) {
+    const row = { state, reply: "plain" };
+    assert.equal(interrupted(row), true);
+    assert.equal(interrupted({ ...row, reply: "NO_REPLY" }), false);
+    assert.equal(interrupted({ ...row, outcome: "cancelled" }), false);
+    const settled = transition(
+      { ...row, state: "done", unread: true },
+      undefined,
+      1,
+      "clear",
+    );
+    const failed = transition(row, settled);
+    assert.equal(failed.bucket, "interrupted");
+    assert.equal(
+      triageState(failed, { settledTurn: failed.turn, bucket: "idle" })
+        .settledTurn,
+      undefined,
+    );
+    assert.equal(
+      transition(row, transition(row, failed, 2, "clear")).bucket,
+      "idle",
+    );
+  }
+});
+
+test("F5 exact handles win before one-to-one workspace matching across working aliases", () => {
+  const agents = ["working", "in_progress", "running"].map((state, i) => ({
+    state,
+    paneKey: "p" + i,
+    terminalId: "term_" + i,
+  }));
+  const workers = [
+    {},
+    { terminal: "term_0" },
+    { terminalId: "term_0" },
+    { terminal: "orca_session_id:p1" },
+  ].map((w) => ({ ...w, workspace: "w", liveness: "live" }));
+  const rows = assemble(
+    "local",
+    { worktrees: [{ worktreeId: "w", agents }] },
+    [],
+    [],
+    workers,
+  );
+  assert.equal(rows.length, 3);
+  assert.ok(rows.every((r) => r.related && transition(r).bucket === "working"));
+});
+
+test("F6 overlapping close calls are exclusive, confirmed IDs disappear before refresh and only their marks are removed", async (t) => {
+  const pause = Promise.withResolvers(),
+    poll = Promise.withResolvers();
+  const f = setup(t, { chats: [side, { ...side, id: "other" }] });
+  await flush();
+  const old = f.row();
+  for (const r of [old, f.row("other")]) {
+    await f.rpc.act({ ...r, op: "pin" });
+    await f.rpc.act({ ...r, op: "clear" });
+  }
+  let writes = 0;
+  f.intercept = async (_, args) => {
+    if (args[2] === "close") {
+      writes++;
+      await pause.promise;
+      return {
+        bot: "A",
+        chats: [
+          { chatId: "chat1", status: "closed" },
+          { chatId: "other", status: "refused" },
+        ],
+      };
+    }
+    if (args[0] === "worktree") await poll.promise;
+  };
+  const input = {
+    envId: "local",
+    botName: "A",
+    chatIds: ["chat1", "other"],
+    activity: [1, 1],
+  };
+  const close = f.rpc["bot.closeChats"](input);
+  await flush();
+  assert.equal(
+    (
+      await f.rpc["bot.closeChats"]({
+        ...input,
+        chatIds: ["chat:chat1"],
+        activity: [1],
+      })
+    ).ok,
+    false,
+  );
+  assert.equal(writes, 1);
+  pause.resolve();
+  assert.deepEqual((await close).closedIds, ["chat1"]);
+  await assert.rejects(f.rpc.act({ ...old, op: "open" }), /变化/);
+  assert.equal(f.row(), undefined);
+  for (const field of ["marks", "triage"])
+    assert.deepEqual(
+      f.db.get("inbox.v2")[field].map(([key]) => key),
+      [f.row("other").key],
+    );
+  poll.resolve();
+});
+
+test("P1 lifecycle deactivation, caller abort and shutdown suppress pending writes", async (t) => {
+  const pending = Promise.withResolvers();
+  const f = setup(t, { chats: [{ ...side, state: "failed" }] });
+  await flush();
+  const signals = [];
+  f.intercept = async (_, args, signal) => {
+    if (args[0] === "agent") {
+      signals.push(signal);
+      await pending.promise;
+      return {
+        agents: [{ kind: "chat", orcaSessionId: "chat1", state: "failed" }],
+      };
+    }
+  };
+  const controller = new AbortController();
+  const retry = f.rpc.act(
+    { ...f.row(), op: "retry" },
+    { signal: controller.signal },
+  );
+  await flush();
+  controller.abort();
+  assert.ok(signals[0].aborted);
+  pending.resolve();
+  await assert.rejects(retry);
+  assert.equal(
+    f.calls.some((c) => c.args[1] === "send"),
+    false,
+  );
+  await f.worker.dispose();
+  assert.deepEqual(f.events, {});
+  await assert.rejects(f.rpc.act({ ...f.row(), op: "pin" }));
+  assert.equal(f.writes.length, 0);
+  // Block startup before the default worker could invoke the real CLI.
+  f.api.storage.get = () => new Promise(() => {});
+  activate(f.api);
+  assert.equal(Object.keys(f.events).length, 4);
+  await deactivate();
+  assert.equal(Object.keys(f.events).length, 0);
+});
+
+test("P2 cold Bot fan-out is bounded and one failure does not mark a machine offline", async () => {
+  let live = 0,
+    peak = 0;
+  const poll = collector(
+    async (_, args) => {
+      if (args[0] === "bot" && args[1] === "list")
+        return {
+          bots: Array.from({ length: 30 }, (_, i) => ({ name: "A" + i })),
+        };
+      if (args[0] !== "bot") return empty();
+      peak = Math.max(++live, peak);
+      await flush();
+      live--;
+      if (args.at(-1) === "--bot=A2") throw Error("unavailable");
+      return { chats: [side], items: [] };
+    },
+    (h) => h,
+  );
+  const h = await poll("local");
+  assert.ok(peak <= 4 && peak > 1);
+  assert.ok(h.online && h.partial);
+  assert.deepEqual(h.failedBots, ["A2"]);
+  assert.equal(h.rows.length, 29);
+});
+
+test("P3 orphan GC needs complete online census, expires once and never affects another host", async (t) => {
+  const old = Date.now() - 8 * 86400000;
+  const foreign = JSON.stringify(["foreign", "A", "chat", "chat1"]);
+  const expired = JSON.stringify(["local", "A", "chat", "old"]);
+  const mark = transition({ ...side, reply: "OK" }, undefined, 1, "clear");
+  const db = new Map([
+    [
+      "triage",
+      [
+        [localKey, { pinnedAt: 1, missingSince: old }],
+        [foreign, { pinnedAt: 1, missingSince: old }],
+        [expired, { snoozedUntil: 1, snoozedTurn: mark.turn }],
+      ],
+    ],
+    ["marks", [[localKey, { ...mark, missingSince: old }]]],
+  ]);
+  let fault = "worktree";
+  const f = setup(t, {
+    db,
+    chats: [],
+    intercept: (_, args) => {
+      if (args[0] === fault || args[1] === fault) throw Error("fail");
+    },
+  });
+  await flush();
+  fault = "chats";
+  await f.refresh();
+  assert.equal(f.writes.length, 0);
+  fault = null;
+  await f.refresh();
+  assert.deepEqual(
+    db.get("inbox.v2").triage.map(([key]) => key),
+    [foreign],
+  );
+  assert.equal(db.get("inbox.v2").marks.length, 0);
+  const n = f.posts.length;
+  await f.refresh();
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.posts.length, n + 1);
+});
+
+test("P3 failed commit leaves both sides intact, warns, retries and round-trips compressed data", async (t) => {
+  const f = setup(t);
+  await flush();
+  await f.rpc.act({ ...f.row(), op: "pin" });
+  const saved = f.db.get("inbox.v2");
+  f.fail = true;
+  await f.rpc.act({ ...f.row(), op: "settle" });
+  assert.match(f.rpc.state().warning, /保存失败/);
+  assert.equal(f.db.get("inbox.v2"), saved);
+  f.fail = false;
+  await f.refresh();
+  assert.equal(f.rpc.state().warning, "");
+  assert.equal(f.db.get("inbox.v2").marks.length, 1);
+  const big = new Map(
+    Array.from({ length: 6000 }, (_, i) => [
+      JSON.stringify(["local", "A", "chat", i]),
+      { pinnedAt: 1 },
+    ]),
+  );
+  const packed = packInbox(new Map(), big);
+  assert.ok(
+    packed.compressed && Buffer.byteLength(JSON.stringify(packed)) < 256 * 1024,
+  );
+  assert.equal((await loadInbox({ get: () => packed })).triage.size, 6000);
+  assert.throws(
+    () =>
+      packInbox(
+        new Map(),
+        new Map([[randomBytes(300000).toString("hex"), {}]]),
+      ),
+    { code: "STORAGE_QUOTA_EXCEEDED" },
+  );
+});
+
+test("P4 RPC chunks stay under 1 MiB and join exactly across emoji, escapes and stale generations", async (t) => {
+  const huge = '🪐"\\\n'.repeat(240000);
+  const f = setup(t, { chats: [{ ...side, lastSaid: huge }] });
+  await flush();
+  assert.equal(f.posts.at(-1), null);
+  const meta = f.rpc.state();
+  assert.ok(meta.chunks > 1);
+  const raw = Array.from({ length: meta.chunks }, (_, index) => {
+    const part = f.rpc["state.chunk"]({ ...meta, index });
+    assert.ok(Buffer.byteLength(JSON.stringify(part)) < 1024 * 1024);
+    return part;
+  }).join("");
+  assert.equal(JSON.parse(raw).rows[0].reply, huge);
+  await f.refresh();
+  await f.refresh();
+  assert.throws(() => f.rpc["state.chunk"]({ ...meta, index: 0 }), /已更新/);
+});
+
+test("S1 dynamic double-dash values remain a single CLI option, unsafe IDs never reach CLI", async () => {
+  const argv = [];
+  const call = cli(process.execPath, async (_, args) => {
+    argv.push(args);
+    return {
+      stdout: JSON.stringify({
+        ok: true,
+        result: { chatId: "x", bot: "--other", focused: true },
+      }),
+    };
+  });
+  const row = {
+    env: "node-a",
+    envId: "--evil",
+    name: "--other",
+    isBot: true,
+    id: "chat:orca_session_id:x",
+  };
+  await openTarget(row, {}, call);
+  assert.deepEqual(argv[0], [
+    "bot",
+    "chats",
+    "open",
+    "x",
+    "--bot=--other",
+    "--focus",
+    "--environment=--evil",
+    "--json",
+  ]);
+  for (const id of ["--all", "a b", "chat:--help", 1, "orca_session_id:"])
+    await assert.rejects(
+      openTarget({ ...row, id, workspaceId: "not-opened" }, {}, call),
+      /Invalid/,
+    );
+  assert.equal(argv.length, 1);
+});
+
+test("A10 concurrent manual refresh and event request a single trailing collection", async (t) => {
+  const blocker = Promise.withResolvers();
+  let polls = 0;
+  const f = setup(t, {
+    intercept: async (_, args) => {
+      if (args[0] === "worktree" && ++polls === 1) await blocker.promise;
+    },
+  });
+  await flush();
+  f.rpc.refresh();
+  f.rpc.refresh();
+  f.events["agent.status.changed"]();
+  await new Promise((resolve) => setTimeout(resolve, 380));
+  blocker.resolve();
+  await flush();
+  assert.equal(polls, 2);
+});
+
+test("A12 canceling the right navigation ticket prevents late paired workspace fallback", async (t) => {
+  const blocker = Promise.withResolvers();
+  const f = setup(t, {
+    discovery: remote("id"),
+    intercept: async (_, args) => {
+      if (args[0] === "worktree")
+        return {
+          worktrees: [{ bot: "A", botHome: true, worktreeId: "folder:a" }],
+        };
+      if (args[2] === "open") return blocker.promise;
+    },
+  });
+  await flush();
+  const task = f.rpc.act({
+    ...f.row("chat1", "node-a"),
+    op: "open",
+    ticket: 8,
+  });
+  await f.rpc.act({ op: "cancelOpen", ticket: 8 });
+  blocker.resolve({ chatId: "chat1", focused: false });
+  await assert.rejects(task);
+  assert.equal(
+    f.hostCalls.some(([method]) => method === "workspace.open"),
+    false,
+  );
+});
+
+test("A13 a project sharing a Bot name consumes no standee without delegation", () => {
+  const home = {
+    name: "A",
+    home: true,
+    isBot: true,
+    env: "local",
+    bucket: "idle",
+  };
+  const project = { name: "A", env: "local", bucket: "working" };
+  assert.equal(sessionSummary([home, project]).rows[0].rootOnly, undefined);
+  assert.equal(
+    sessionSummary([home, { ...project, delegatedFrom: "A" }]).rows[0].rootOnly,
+    true,
+  );
+});
+
+test("A15 undoing settle restores retry for exactly the failed turn it dismissed", async (t) => {
+  const f = setup(t, { chats: [{ ...side, state: "interrupted" }] });
+  await flush();
+  await f.rpc.act({ ...f.row(), op: "settle" });
+  assert.ok(f.row().settled);
+  f.worker.dispose();
+  f.launch();
+  await flush();
+  await f.rpc.act({ ...f.row(), op: "unsettle" });
+  assert.equal(f.row().bucket, "interrupted");
+  assert.ok(f.row().canSend);
+  assert.equal(f.db.get("inbox.v2").marks.length, 0);
+  await f.rpc.act({ ...f.row(), op: "clear" });
+  await f.rpc.act({ ...f.row(), op: "settle" });
+  await f.rpc.act({ ...f.row(), op: "unsettle" });
+  assert.equal(f.row().bucket, "idle");
+});
+
+test("a hung Bot times out locally, aborts its read and retains healthy Bot rows", async () => {
+  let hung;
+  const poll = collector(
+    async (_, args, signal) => {
+      if (args.at(-1) === "--bot=stuck" && args[1] === "chats") {
+        hung = signal;
+        return new Promise(() => {});
+      }
+      return {
+        ...empty(),
+        bots: [{ name: "ok" }, { name: "stuck" }],
+        chats: [side],
+      };
+    },
+    (x) => x,
+    250,
+  );
+  const host = await poll("local");
+  assert.ok(hung.aborted && host.online && host.partial);
+  assert.deepEqual(
+    host.rows.map((r) => r.name),
+    ["ok"],
+  );
+});
+
+test("the agent list, pane and worker alias the same terminal exactly once", () => {
+  const common = { terminalId: "term_same", state: "working" };
+  const rows = assemble(
+    "local",
+    { worktrees: [{ worktreeId: "w", agents: [{ ...common, paneKey: "p" }] }] },
+    [{ ...common, orcaSessionId: "s" }],
+    [],
+    [{ terminal: "term_same", liveness: "live", workspace: "w" }],
+  );
+  assert.deepEqual(
+    rows.map((r) => r.id),
+    ["s"],
+  );
+  assert.ok(rows[0].related);
+});
+
+test("A14 both ID formats restore the linked preview, including a live-only reply", () => {
+  for (const id of ["x", "chat:orca_session_id:x"]) {
+    const rows = assemble(
+      "local",
+      { worktrees: [] },
+      [{ orcaSessionId: "x", lastAssistantMessage: "最新" }],
+      [
+        {
+          name: "A",
+          chats: [{ id: "x" }],
+          items: [{ number: 1, status: "needs-you", chat: { id } }],
+        },
+      ],
+    );
+    assert.equal(rows[1].chatId, "x");
+    assert.equal(rows[1].reply, "最新");
+  }
+});
+
+const privateSettings = {
+  includeRemoteEnvironments: false,
+  hideNotificationDetails: true,
+};
+const hidden = (title) => ({ title, body: messages.en.notificationCount });
+
+test("P0-01 initial failure gates manual, event and timer reads until a silent recovery", async (t) => {
+  t.mock.timers.enable({
+    apis: ["setTimeout", "setInterval", "Date"],
+    now: Date.now(),
+  });
+  let reads = 0,
+    ready = false;
+  const f = setup(t, {
+    discovery: remote("paired"),
+    chats: [{ ...side, state: "working" }],
+    readSettings() {
+      reads++;
+      if (!ready) throw Error("offline");
+      return privateSettings;
+    },
+  });
+  await flush();
+  assert.equal(f.rpc.state().warning, messages.en.settingsFailed);
+  assert.ok(f.rpc.state().incomplete);
+  f.chats[0].state = "failed";
+  await f.refresh();
+  assert.equal(reads, 2);
+  f.events["agent.status.changed"]();
+  t.mock.timers.tick(1999);
+  await flush();
+  assert.equal(reads, 2);
+  assert.deepEqual(f.rpc.avatar({ envId: "paired", name: "A" }), { url: "" });
+  assert.equal(f.rpc.state().warning, messages.en.settingsFailed);
+  assert.deepEqual(f.notices(), []);
+  assert.equal(f.calls.length, 0);
+  ready = true;
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(reads, 3);
+  assert.ok(f.calls.length && f.calls.every((c) => c.id === "local"));
+  assert.equal(f.row().bucket, "interrupted");
+  assert.equal(f.rpc.state().warning, "");
+  assert.deepEqual(f.notices(), []);
+  f.chats[0].state = "needs_you";
+  await f.refresh();
+  assert.deepEqual(f.notices(), [hidden(messages.en.notificationInput)]);
+});
+
+test("P0-01 invalid settings fail closed after a successful poll and refresh retries immediately", async (t) => {
+  const f = setup(t, { readSettings: () => privateSettings });
+  await flush();
+  f.calls.length = 0;
+  for (const value of [
+    null,
+    [],
+    "error",
+    { hideNotificationDetails: "true" },
+  ]) {
+    f.readSettings = () => value;
+    await f.configure();
+    assert.equal(f.rpc.state().warning, messages.en.settingsFailed);
+    assert.equal(f.rpc.state().hosts.length, 0);
+    assert.equal(f.rpc.state().preferCustomAvatar, false);
+    assert.equal(f.calls.length, 0);
+  }
+  f.chats[0].state = "failed";
+  f.readSettings = () => privateSettings;
+  await f.refresh();
+  assert.equal(f.rpc.state().warning, "");
+  assert.equal(f.row().bucket, "interrupted");
+  assert.deepEqual(f.notices(), []);
+});
+
+test("P0-01 late permissive settings cannot override new privacy settings", async (t) => {
+  const f = setup(t, { chats: [{ ...side, state: "working" }] });
+  await flush();
+  const old = Promise.withResolvers(),
+    recent = Promise.withResolvers();
+  f.calls.length = 0;
+  f.readSettings = () => old.promise;
+  const first = f.configure();
+  f.readSettings = () => recent.promise;
+  const second = f.configure();
+  f.events["workspace.changed"]();
+  await flush();
+  assert.equal(f.calls.length, 0);
+  recent.resolve(privateSettings);
+  await second;
+  await flush();
+  old.resolve({
+    hideNotificationDetails: false,
+    includeRemoteEnvironments: true,
+  });
+  await first;
+  f.chats[0].state = "failed";
+  await f.refresh();
+  assert.ok(f.calls.every((c) => c.id === "local"));
+  assert.deepEqual(f.notices(), [hidden(messages.en.interrupted)]);
+});
+
+for (const policy of [
+  { includeRemoteEnvironments: false },
+  { remoteEnvironmentsFilter: "other" },
+])
+  test(
+    "P0-01 aborts pending hosts and stale discovery on " +
+      Object.keys(policy)[0],
+    async (t) => {
+      const f = setup(t, { discovery: remote("paired") });
+      await flush();
+      assert.equal(f.row("chat1", "node-a").envId, "paired");
+      const slow = Promise.withResolvers(),
+        discovery = Promise.withResolvers();
+      let pollSignal, discoverySignal;
+      f.discover = (signal) => {
+        discoverySignal = signal;
+        return discovery.promise;
+      };
+      f.intercept = (env, args, signal) => {
+        if (env === "paired" && args[1] === "chats") {
+          pollSignal = signal;
+          return slow.promise;
+        }
+      };
+      await f.refresh();
+      assert.ok(!pollSignal.aborted && !discoverySignal.aborted);
+      f.readSettings = () => policy;
+      f.discover = null;
+      await f.configure();
+      assert.ok(pollSignal.aborted && discoverySignal.aborted);
+      f.calls.length = 0;
+      slow.resolve({ chats: [{ ...side, state: "failed" }] });
+      discovery.resolve({
+        environments: [{ name: "other", id: "unexpected" }],
+      });
+      await flush();
+      assert.deepEqual(
+        f.rpc.state().hosts.map((h) => h.envId),
+        ["local"],
+      );
+      assert.ok(f.calls.every((c) => c.id === "local" || !c.id));
+      assert.deepEqual(f.notices(), []);
+    },
+  );
+
+async function assertReadOnly(f, row) {
+  assert.ok(row.isBot && row.offline && !row.canSend);
+  for (const op of ["open", "retry"])
+    await assert.rejects(f.rpc.act({ ...row, op }));
+  const res = await f.rpc["bot.closeChats"]({
+    envId: row.envId,
+    botName: row.name,
+    chatIds: [row.id],
+    activity: [row.lastActivityAt],
+  });
+  assert.equal(res.closedCount, 0);
+  assert.equal(
+    f.calls.filter(
+      ({ args }) => args[1] === "send" || ["open", "close"].includes(args[2]),
+    ).length,
+    0,
+  );
+  assert.ok(
+    !f.hostCalls.some(([op]) => ["workspace.open", "terminal.focus"].includes(op)),
+  );
+}
+
+// The agent list can include a tab that the simultaneous worktree snapshot omits.
+function coldBot(t, { home = true, item = false, project = false } = {}) {
+  const agent = {
+    orcaSessionId: "orca_session_id:demo",
+    kind: "chat",
+    state: "done",
+    updatedAt: 1,
+    lastAssistantMessage: "API error",
+    workspace: "Atlas",
+    worktreeId: "folder:Atlas",
+  };
+  return setup(t, {
+    fault: "chats",
+    intercept(_, args) {
+      if (args[0] === "worktree") {
+        if (this.worktrees) return { worktrees: this.worktrees };
+        if (!home) throw Error("no worktrees");
+        const worktrees = [
+          {
+            worktreeId: agent.worktreeId,
+            botHome: true,
+            bot: "Atlas",
+            displayName: "Atlas",
+            agents: [],
+          },
+        ];
+        if (project)
+          worktrees.push({ worktreeId: "repo", displayName: "Atlas", agents: [] });
+        return { worktrees };
+      }
+      if (args[0] === "agent") {
+        const agents = [agent];
+        if (project)
+          agents.push({ ...agent, worktreeId: "repo", orcaSessionId: "project" });
+        return { agents };
+      }
+      if (args[0] !== "bot") return;
+      if (args[1] === this.fault) throw Error("missing roster");
+      if (args[1] === "list") return { bots: [{ name: "Atlas" }] };
+      if (args[1] === "item")
+        return {
+          items: item
+            ? [{ uid: "i", status: "working", chat: { id: "chat:orca_session_id:demo" } }]
+            : [],
+        };
+      return {
+        bot: "Atlas",
+        chats: [{ ...side, id: "demo", lastSaid: agent.lastAssistantMessage }],
+      };
+    },
+  });
+}
+
+const agentSends = (f) => f.calls.filter(({ args }) => args[1] === "send");
+const atlasProject = {
+  worktreeId: "folder:Atlas",
+  displayName: "Atlas",
+  agents: [],
+};
+
+async function assertUnverified(f) {
+  const row = f.row("demo");
+  assert.equal(row.bucket, "interrupted");
+  assert.ok(!row.isBot && !row.offline && !row.statusUnknown);
+  // A stale panel cannot assert permission by replaying a previously enabled button.
+  await assert.rejects(
+    f.rpc.act({ ...row, op: "retry", ownershipUnknown: false, canSend: true }),
+    { message: messages["zh-CN"].ownershipUnknown },
+  );
+  assert.equal(agentSends(f).length, 0);
+  assert.ok(row.ownershipUnknown && row.incomplete && !row.canSend);
+}
+
+for (const [source, worktrees, fault] of [
+  ["worktree ps and chats failed", undefined, "chats"],
+  ["worktree ps returned no rows", [], "chats"],
+  ["only an unrelated namesake and a remote mirror", [
+    { ...atlasProject, worktreeId: "other" },
+    { ...atlasProject, hostId: "runtime:mirror" },
+  ], "chats"],
+  ["worktree ps and bot list failed", undefined, "list"],
+])
+  test("P1-02 unverified flat chat cannot resume when " + source, async (t) => {
+    const f = coldBot(t, { home: false });
+    f.worktrees = worktrees;
+    f.fault = fault;
+    await flush();
+    await assertUnverified(f);
+  });
+
+test("P1-02 incomplete directory or any partial chat roster blocks only unverified retries", async (t) => {
+  const f = coldBot(t, { home: false });
+  const base = f.intercept;
+  let directory, chats;
+  f.intercept = (id, args) => {
+    if (args[0] === "bot" && args[1] === "list")
+      return { bots: [{ name: "Other" }], ...directory };
+    if (args[1] === "chats") return { bot: "Other", chats: [], ...chats };
+    return base.call(f, id, args);
+  };
+  await flush();
+  for (const flag of [{ truncated: true }, { warnings: ["partial"] }, { nextCursor: "more" }]) {
+    for ([directory, chats] of [[flag, {}], [{}, flag]]) {
+      await f.refresh();
+      await assertUnverified(f);
+    }
+  }
+  directory = chats = {};
+  f.fault = "item";
+  await f.refresh();
+  const row = f.row("demo");
+  assert.ok(f.rpc.state().incomplete && !row.ownershipUnknown && row.canSend);
+  await f.rpc.act({ ...row, op: "retry" });
+  assert.equal(agentSends(f).length, 1);
+});
+
+test("P1-02 restored Bot ownership requires a fresh activity check before sending", async (t) => {
+  const f = coldBot(t, { home: false });
+  await flush();
+  f.fault = null;
+  // The source recovers before the panel gets a new snapshot.
+  await assertUnverified(f);
+  await f.refresh();
+  const row = f.row("demo");
+  assert.ok(row.isBot && row.canSend && !row.ownershipUnknown);
+  const base = f.intercept;
+  f.intercept = (id, args) => args[1] === "chats"
+    ? { bot: "Atlas", chats: [{ ...side, id: "demo", lastActivityAt: 2, lastSaid: "new reply" }] }
+    : base.call(f, id, args);
+  const before = f.calls.length;
+  await assert.rejects(f.rpc.act({ ...row, op: "retry" }), /Bot 对话已更新/);
+  assert.deepEqual(
+    f.calls.slice(before).map(({ args }) => args.slice(0, 2).join(" ")),
+    ["agent list", "bot chats"],
+  );
+  assert.equal(agentSends(f).length, 0);
+});
+
+test("P1-02 a matching independent worktree restores a namesake without caching a Bot owner", async (t) => {
+  const f = coldBot(t, { home: false });
+  await flush();
+  await assertUnverified(f);
+  f.worktrees = [atlasProject];
+  await f.refresh();
+  const row = f.row("demo");
+  assert.ok(!row.isBot && row.canSend && !row.ownershipUnknown);
+  await f.rpc.act({ ...row, op: "retry" });
+  assert.equal(agentSends(f).length, 1);
+  assert.equal(agentSends(f)[0].args[2], "orca_session_id:demo");
+});
+
+test("P1-02 an in-flight project retry stops when a poll loses ownership evidence", async (t) => {
+  const f = coldBot(t, { home: false });
+  f.worktrees = [atlasProject];
+  await flush();
+  const base = f.intercept;
+  const pending = Promise.withResolvers();
+  f.intercept = (id, args) => {
+    if (args[0] === "agent") {
+      f.intercept = base;
+      return pending.promise;
+    }
+    return base.call(f, id, args);
+  };
+  const retry = f.rpc.act({ ...f.row("demo"), op: "retry" });
+  await flush();
+  f.worktrees = [];
+  await f.refresh();
+  pending.resolve(base.call(f, "local", ["agent", "list"]));
+  await assert.rejects(retry);
+  assert.equal(agentSends(f).length, 0);
+});
+
+for (const [source, options, fault] of [
+  ["a Bot home without embedded tabs", {}, "chats"],
+  ["a Bot home without a directory", {}, "list"],
+  ["only the linked item when worktree ps fails", { home: false, item: true }, "chats"],
+  ["both home and item evidence", { item: true }, "chats"],
+])
+  test("P1-02 cold start protects a flat agent using " + source, async (t) => {
+    const f = coldBot(t, options);
+    f.fault = fault;
+    await flush();
+    const board = f.rpc.state();
+    assert.ok(board.incomplete);
+    const chats = [...board.rows, ...board.inboxIdle].filter((r) => !r.item);
+    assert.deepEqual(chats.map((r) => r.id), ["demo"]);
+    await assertReadOnly(f, chats[0]);
+    assert.equal(chats[0].name, "Atlas");
+    if (options.item) assert.ok(f.row("i").offline);
+  });
+
+test("P1-02 a recovered roster replaces the inferred row and rechecks the Bot before retry", async (t) => {
+  const f = coldBot(t, { item: true });
+  await flush();
+  const previous = f.row("demo");
+  await assertReadOnly(f, previous);
+  f.fault = null;
+  await f.refresh();
+  const board = f.rpc.state();
+  const chats = [...board.rows, ...board.inboxIdle].filter((r) => !r.item);
+  assert.equal(chats.length, 1);
+  const [row] = chats;
+  assert.equal(row.key, previous.key);
+  assert.ok(row.isBot && !row.offline && row.canSend && !board.incomplete);
+  assert.equal(row.bucket, "interrupted");
+  const before = f.calls.length;
+  await f.rpc.act({ ...row, op: "retry" });
+  assert.deepEqual(
+    f.calls.slice(before).map(({ args }) => args.slice(0, 2).join(" ")),
+    ["agent list", "bot chats", "agent send"],
+  );
+});
+
+test("P1-02 a separate project sharing the Bot display name remains actionable", async (t) => {
+  const f = coldBot(t, { project: true, item: true });
+  await flush();
+  await assertReadOnly(f, f.row("demo"));
+  const row = f.row("project");
+  assert.ok(!row.isBot && row.canSend && !row.offline);
+  assert.equal(row.name, "Atlas");
+  await f.rpc.act({ ...row, op: "retry" });
+  const sends = f.calls.filter(({ args }) => args[1] === "send");
+  assert.equal(sends.length, 1);
+  assert.ok(sends[0].args.includes("orca_session_id:project"));
+});
+
+test("P1-02 conflicting home and item evidence stays read-only until one roster verifies the chat", async (t) => {
+  const f = coldBot(t);
+  const base = f.intercept;
+  let verified = false;
+  f.intercept = (id, args) => {
+    if (args[0] === "bot" && args[1] === "list")
+      return { bots: [{ name: "Atlas" }, { name: "Echo" }] };
+    if (args.includes("--bot=Echo")) {
+      if (args[1] === "item")
+        return { items: [{ uid: "i", status: "working", chat: { id: "demo" } }] };
+      if (verified)
+        return { bot: "Echo", chats: [{ ...side, id: "demo" }] };
+    }
+    return base.call(f, id, args);
+  };
+  const chats = () => {
+    const board = f.rpc.state();
+    return [...board.rows, ...board.inboxIdle].filter((r) => !r.item);
+  };
+  await flush();
+  assert.equal(chats().length, 1);
+  await assertReadOnly(f, chats()[0]);
+  verified = true;
+  await f.refresh();
+  assert.deepEqual(chats().map((r) => [r.name, r.offline]), [["Echo", false]]);
+});
+
+for (const [folder, cold] of [
+  ["A", false],
+  ["Bot folder", false],
+  ["Bot home", true],
+])
+  test(
+    "P1-02 protects Bot identity in " +
+      folder +
+      " across chat failures and recovery",
+    async (t) => {
+      let fault = cold;
+      const agent = {
+        orcaSessionId: "orca_session_id:chat1",
+        kind: "chat",
+        state: "done",
+        interrupted: true,
+      };
+      const f = setup(t, {
+        intercept(_, args) {
+          if (args[0] === "worktree")
+            return {
+              worktrees: [
+                {
+                  displayName: folder,
+                  ...(cold && { botHome: true, bot: "A" }),
+                  agents: [agent],
+                },
+              ],
+            };
+          if (args[0] === "agent")
+            return { agents: [{ ...agent, orcaSessionId: "chat1" }] };
+          if (fault && args[1] === "chats") throw Error("unavailable");
+        },
+      });
+      await flush();
+      if (!cold) {
+        assert.equal(f.row().bucket, "interrupted");
+        fault = true;
+        await f.refresh();
+      }
+      const board = f.rpc.state();
+      assert.deepEqual(board.hosts[0].failedChats, ["A"]);
+      assert.deepEqual(board.hosts[0].failedItems, []);
+      assert.deepEqual(
+        [...board.rows, ...board.inboxIdle].map((r) => r.id),
+        ["chat1"],
+      );
+      assert.equal(f.row().name, "A");
+      await assertReadOnly(f, f.row());
+      await f.refresh();
+      await assertReadOnly(f, f.row());
+      fault = false;
+      await f.refresh();
+      assert.equal(f.row().offline, false);
+      assert.equal(f.row().bucket, "interrupted");
+      assert.ok(f.row().canSend);
+      await f.rpc.act({ ...f.row(), op: "retry" });
+      assert.equal(f.calls.filter(({ args }) => args[1] === "send").length, 1);
+    },
+  );
+
+test("P1-02 items alone can fail without locking a verified chat", async (t) => {
+  let broken = false;
+  const f = setup(t, {
+    intercept(_, args) {
+      if (args[1] === "item") {
+        if (broken) throw Error("items failed");
+        return { items: [{ uid: "i", status: "working", number: 1 }] };
+      }
+      if (args[2] === "open")
+        return { chatId: side.id, bot: "A", focused: true };
+      if (args[2] === "close")
+        return { bot: "A", chats: [{ chatId: side.id, status: "closed" }] };
+    },
+  });
+  await flush();
+  broken = true;
+  await f.refresh();
+  const host = f.rpc.state().hosts[0];
+  assert.deepEqual(host.failedItems, ["A"]);
+  assert.deepEqual(host.failedChats, []);
+  assert.ok(host.partial && f.row("i").offline);
+  assert.equal(f.row().offline, false);
+  assert.ok((await f.rpc.act({ ...f.row(), op: "open" })).focusedLocal);
+  assert.equal(
+    (
+      await f.rpc["bot.closeChats"]({
+        envId: "local",
+        botName: "A",
+        chatIds: [side.id],
+        activity: [side.lastActivityAt],
+      })
+    ).closedCount,
+    1,
+  );
+});
+
+test("P1-03 absent state is not completion, recovery reports exactly one finish", async (t) => {
+  let state = "working";
+  const f = setup(t, {
+    chats: [{ id: side.id, title: "T1", home: false, lastActivityAt: 1 }],
+    intercept(_, args) {
+      if (!state && ["agent", "worktree"].includes(args[0]))
+        throw Error("missing state");
+      if (args[0] === "agent")
+        return { agents: [{ orcaSessionId: side.id, kind: "chat", state }] };
+    },
+  });
+  await flush();
+  assert.equal(f.row().bucket, "working");
+  state = null;
+  await f.refresh();
+  assert.ok(f.rpc.state().incomplete && f.row().statusUnknown);
+  assert.equal(f.row().bucket, "working");
+  assert.equal(f.row().state, "working");
+  await assertReadOnly(f, f.row());
+  assert.deepEqual(f.notices(), []);
+  state = "done";
+  await f.refresh();
+  await f.refresh();
+  assert.ok(!f.row().offline && !f.row().statusUnknown);
+  assert.equal(f.row().bucket, "review");
+  assert.equal(f.notices().length, 1);
+  assert.match(f.notices()[0].title, /任务刚完成/);
+});
+
+test("P1-03 a surviving runtime source keeps its own rows actionable", async (t) => {
+  const f = setup(t, {
+    chats: [{ id: side.id }, { id: "other" }],
+    intercept(_, args) {
+      if (args[0] === "worktree") throw Error("missing");
+      if (args[0] === "agent")
+        return { agents: [{ orcaSessionId: side.id, state: "working" }] };
+    },
+  });
+  await flush();
+  assert.equal(f.row().bucket, "working");
+  assert.ok(!f.row().offline && f.row().canSend);
+  assert.ok(f.row("other").offline && f.row("other").statusUnknown);
+  assert.equal(f.row("other").state, "unknown");
+});
+
+test("P1-08 a snoozed completion never consumes the next hand-raise's cooldown", async (t) => {
+  for (const state of ["failed", "needs_you"]) {
+    const f = setup(t, { chats: [{ ...side, state: "working" }] });
+    await flush();
+    await f.rpc.act({ ...f.row(), op: "snooze", until: Date.now() + 3600000 });
+    f.chats[0].state = "done";
+    await f.refresh();
+    assert.ok(f.row().snoozedUntil);
+    assert.deepEqual(f.notices(), []);
+    f.chats[0].state = state;
+    await f.refresh();
+    assert.equal(f.row().snoozedUntil, null);
+    assert.equal(
+      f.row().bucket,
+      state === "failed" ? "interrupted" : "needs_you",
+    );
+    assert.equal(f.notices().length, 1);
+  }
+});
+
+test("P1-08 an expired snooze restores the row without replaying the completion", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = setup(t, { chats: [{ ...side, state: "working" }] });
+  await flush();
+  await f.rpc.act({ ...f.row(), op: "snooze", until: Date.now() + 1000 });
+  f.chats[0].state = "done";
+  await f.refresh();
+  t.mock.timers.tick(1000);
+  await f.refresh();
+  assert.equal(f.row().snoozedUntil, null);
+  assert.equal(f.row().bucket, "review");
+  assert.deepEqual(f.notices(), []);
+});
+
+test("P2-03 the retired detail operation cannot read a transcript", async (t) => {
+  const f = setup(t);
+  await flush();
+  await f.rpc.act({ ...f.row(), op: "detail" });
+  assert.equal(f.calls.filter(({ args }) => args[1] === "read").length, 0);
+});
+
+test("filters.v1 restores only the two whitelisted fields across worker restarts and host renames", async (t) => {
+  const f = setup(t, { discovery: remote("stable") });
+  await flush();
+  const choice = { scope: "projects", host: "stable" };
+  await f.rpc["filters.set"]({
+    ...choice,
+    search: "private",
+    treeFilter: "review",
+  });
+  assert.deepEqual(f.db.get("filters.v1"), choice);
+  assert.deepEqual(f.rpc.state().filters, choice);
+  assert.equal(f.rpc.state().hosts.length, 2);
+  await f.worker.dispose();
+  f.discovery = { environments: [{ name: "renamed", id: "stable" }] };
+  f.launch();
+  await flush();
+  assert.deepEqual(f.rpc.state().filters, choice);
+  assert.equal(f.rpc.state().hosts[1].env, "renamed");
+  await f.rpc["filters.set"]({ scope: "bots", host: "local" });
+  await f.rpc["filters.set"]({ scope: "all", host: "all" });
+  assert.deepEqual(f.db.get("filters.v1"), { scope: "all", host: "all" });
+});
+
+test("filters.v1 rejects invalid input and cannot pin the panel to a corrupted or unknown ID", async (t) => {
+  for (const input of [
+    null,
+    {},
+    [],
+    { scope: "bot", host: 1 },
+    { scope: "__proto__", host: "nonexistent" },
+  ]) {
+    const db = new Map([["filters.v1", input]]);
+    const f = setup(t, { db });
+    await flush();
+    assert.deepEqual(f.rpc.state().filters, { scope: "all", host: "all" });
+    const writes = f.writes.length; // a removed host may already have been cleared
+    await assert.rejects(f.rpc["filters.set"](input));
+    await assert.rejects(
+      f.rpc["filters.set"]({ scope: "bots", host: "nonexistent" }),
+    );
+    assert.equal(f.writes.length, writes);
+    await f.worker.dispose();
+  }
+});
+
+test("temporary discovery errors preserve saved filters but unpairing and local-only settings reset the host", async (t) => {
+  for (const unpair of [true, false]) {
+    const choice = { scope: "bots", host: "stable" };
+    const f = setup(t, {
+      discovery: remote("stable"),
+      db: new Map([["filters.v1", choice]]),
+    });
+    await flush();
+    f.discovery = {};
+    await f.refresh();
+    assert.deepEqual(f.rpc.state().filters, choice);
+    if (unpair) {
+      f.discovery = remote("different");
+      await f.refresh();
+    } else {
+      f.readSettings = () => privateSettings;
+      await f.configure();
+      await flush();
+    }
+    const expected = { scope: "bots", host: "all" };
+    assert.deepEqual(f.db.get("filters.v1"), expected);
+    assert.deepEqual(f.rpc.state().filters, expected);
+    assert.equal(f.rpc.state().rows.length, unpair ? 2 : 1);
+  }
+});
+
+test("P1-05 a failed second page cannot prune seven-day orphan marks for items or workers", async (t) => {
+  for (const source of ["item", "worker-list"]) {
+    const key = JSON.stringify([
+      "local",
+      "A",
+      source === "item" ? "item" : "chat",
+      "late",
+    ]);
+    const db = new Map([
+      [
+        "triage",
+        [[key, { pinnedAt: 1, missingSince: Date.now() - 8 * 86400000 }]],
+      ],
+    ]);
+    let broken = true;
+    const f = setup(t, {
+      db,
+      intercept(_, args) {
+        if (args[1] !== source) return;
+        if (args.at(-1) !== "--cursor=page2")
+          return { items: [], workers: [], nextCursor: "page2" };
+        if (broken) throw Error("page two failed");
+        return {
+          items: [{ uid: "late", number: 51, status: "working" }],
+          workers: [{ dispatchId: "late", agent: "A", liveness: "live" }],
+        };
+      },
+    });
+    await flush();
+    assert.equal(f.rpc.state().hosts[0].partial, true);
+    assert.equal(f.writes.length, 0);
+    broken = false;
+    await f.refresh();
+    assert.equal(f.rpc.state().hosts[0].partial, false);
+    assert.ok(f.row("late").pinned);
+    assert.deepEqual(db.get("inbox.v2").triage, [[key, { pinnedAt: 1 }]]);
+  }
+});
+
+test("P0-01 a partial first poll after settings recovery does not replay an old finish", async (t) => {
+  let broken = false;
+  const f = setup(t, {
+    chats: [{ ...side, state: "working" }],
+    intercept(_, args) {
+      if (broken && args[1] === "chats") throw Error("offline");
+    },
+  });
+  await flush();
+  f.readSettings = () => null;
+  await f.configure();
+  broken = true;
+  f.chats[0].state = "done";
+  f.readSettings = () => privateSettings;
+  await f.configure();
+  await flush();
+  assert.ok(f.row().offline);
+  broken = false;
+  await f.refresh();
+  assert.equal(f.row().bucket, "review");
+  assert.deepEqual(f.notices(), []);
+  f.chats[0].state = "failed";
+  await f.refresh();
+  assert.deepEqual(f.notices(), [hidden(messages.en.interrupted)]);
+});
+
+test("P1-02 a renamed host cannot turn its cached Bot into a project or lock a local namesake", async (t) => {
+  let fail = false;
+  const f = setup(t, {
+    discovery: remote("stable"),
+    intercept(env, args) {
+      if (args[0] === "agent")
+        return {
+          agents: [
+            {
+              orcaSessionId: side.id,
+              kind: "chat",
+              state: "failed",
+              workspace: "Other",
+            },
+          ],
+        };
+      if (fail && env === "stable" && args[1] === "chats")
+        throw Error("broken");
+    },
+  });
+  await flush();
+  fail = true;
+  f.discovery = { environments: [{ name: "Renamed", id: "stable" }] };
+  await f.refresh();
+  await assertReadOnly(f, f.row(side.id, "Renamed"));
+  assert.ok(f.row().isBot && f.row().canSend && !f.row().offline);
+});
+
+test("P1-06 a missing or superseded panel activity snapshot cannot authorize a single close", async (t) => {
+  const f = setup(t);
+  await flush();
+  const input = { envId: "local", botName: "A", chatIds: [side.id] };
+  const activity = [f.row().lastActivityAt];
+  f.chats[0].lastActivityAt++;
+  await f.refresh();
+  for (const value of [input, { ...input, activity }])
+    assert.equal((await f.rpc["bot.closeChats"](value)).closedCount, 0);
+  assert.equal(f.calls.filter((c) => c.args[2] === "close").length, 0);
+});
+
+test("P2-04 unnamed projects and workers follow the current locale without changing their keys", async (t) => {
+  const f = setup(t, {
+    chats: [],
+    intercept(_, args) {
+      if (args[0] === "agent")
+        return { agents: [{ orcaSessionId: "unnamed", state: "working" }] };
+      if (args[0] === "orchestration")
+        return {
+          workers: [{ dispatchId: "new", state: "working", liveness: "live" }],
+        };
+    },
+  });
+  await flush();
+  const keys = f.rpc.state().rows.map((r) => r.key);
+  assert.equal(f.row("unnamed").name, messages["zh-CN"].worker);
+  assert.equal(f.row("new").title, messages["zh-CN"].dispatching);
+  f.readSettings = () => ({ language: "en" });
+  await f.configure();
+  await flush();
+  assert.equal(f.row("unnamed").title, messages.en.worker);
+  assert.equal(f.row("new").name, messages.en.worker);
+  assert.deepEqual(
+    f.rpc.state().rows.map((r) => r.key),
+    keys,
+  );
+});
+
+test("P1-02 a gap in live tabs and roster does not revoke Bot ownership", async (t) => {
+  const f = setup(t);
+  await flush();
+  f.chats = [];
+  await f.refresh();
+  assert.equal(f.row(), undefined);
+  f.intercept = (_, args) => {
+    if (args[1] === "chats") throw Error("missing");
+    if (args[0] === "agent")
+      return {
+        agents: [
+          {
+            orcaSessionId: "chat:orca_session_id:chat1",
+            kind: "chat",
+            state: "failed",
+            workspace: "Folder",
+          },
+        ],
+      };
+  };
+  await f.refresh();
+  assert.equal(f.row().key, localKey);
+  await assertReadOnly(f, f.row());
+});

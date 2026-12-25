@@ -1,0 +1,77 @@
+name: Bug report
+description: Report a bug in Bot Hub for Orca
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Both English and Simplified Chinese are welcome.
+        Please **do not** share real chat contents, personal file paths, machine names, tokens, or unredacted screenshots.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Briefly describe the bug and what you expected to happen instead.
+      placeholder: Expected behavior vs. actual behavior...
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Clear, sanitized steps to reproduce the issue.
+      placeholder: |
+        1. Open Bot Hub (Inbox / Sessions / Courtyard)
+        2. Trigger ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - macOS
+        - Linux
+        - Windows
+    validations:
+      required: true
+
+  - type: input
+    id: orca-version
+    attributes:
+      label: Orca version
+      description: "Run `orca --version` (Linux: `orca-ide --version`; Windows: `orca.exe --version`; include target machine version if paired)"
+      placeholder: e.g. 1.4.321
+    validations:
+      required: true
+
+  - type: input
+    id: plugin-version
+    attributes:
+      label: Bot Hub version & install source
+      description: "Version from `orca plugin list` (Linux: `orca-ide plugin list`) and install source (community catalog / GitHub / local checkout)"
+      placeholder: e.g. 0.1.0 (GitHub)
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs (redacted)
+      description: "Optional redacted output from `orca plugin logs <plugin-key>` (Linux: `orca-ide plugin logs <plugin-key>`) or `npm run smoke` (default local counts only; do NOT pass `--names`)."
+      render: text
+
+  - type: checkboxes
+    id: privacy-check
+    attributes:
+      label: Privacy & redaction check
+      options:
+        - label: I removed real chat messages, personal paths, machine hostnames, tokens, and unredacted screenshots.
+          required: true
+        - label: This is not a security vulnerability (security issues should be reported privately via Security Advisories).
+          required: true

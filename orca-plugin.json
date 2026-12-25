@@ -1,0 +1,196 @@
+{
+  "manifestVersion": 2,
+  "id": "bot-hub",
+  "name": "Bot Hub for Orca",
+  "description": "Browse bot chats and project sessions across paired machines. Triage replies in one inbox or monitor live status in the courtyard.",
+  "author": {
+    "name": "ningzimu"
+  },
+  "version": "0.1.0",
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "engines": {
+    "orca": ">=1.4.291"
+  },
+  "main": "src/worker.mjs",
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:read"
+    }
+  ],
+  "contributes": {
+    "settings": [
+      {
+        "key": "language",
+        "title": "Language",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "en",
+          "zh-CN"
+        ],
+        "enumLabels": [
+          "Follow Orca",
+          "English",
+          "Simplified Chinese"
+        ]
+      },
+      {
+        "key": "hideNotificationDetails",
+        "title": "Hide names and session details in notifications",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "notifyOnNeedsYou",
+        "title": "Notify on interruptions and requests for input",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "notifyOnDone",
+        "title": "Notify when a top-level bot finishes",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "includeRemoteEnvironments",
+        "title": "Include paired machines",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "remoteEnvironmentsFilter",
+        "title": "Paired machine names (comma-separated, blank for all)",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "preferCustomAvatar",
+        "title": "Show custom bot avatars",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "fetchRemoteAvatars",
+        "title": "Fetch avatars over SSH",
+        "description": "Use paired machine names as SSH aliases. Requires non-interactive access, a known host key and Python 3.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "pollIntervalSeconds",
+        "title": "Refresh interval (seconds)",
+        "type": "number",
+        "default": 5,
+        "minimum": 3,
+        "maximum": 60
+      },
+      {
+        "key": "orcaCliPath",
+        "title": "Orca CLI executable (absolute path, blank to detect)",
+        "type": "string",
+        "default": ""
+      }
+    ],
+    "panels": [
+      {
+        "id": "hub",
+        "title": "Bot Hub",
+        "icon": "bot",
+        "entry": "panel/index.html",
+        "ui": "html",
+        "whenHidden": "keep"
+      }
+    ],
+    "commands": [
+      {
+        "id": "hub.refresh",
+        "title": "Refresh Bot Hub",
+        "when": "global"
+      },
+      {
+        "id": "hub.open",
+        "title": "Open and refresh Bot Hub",
+        "when": "global"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "hub-status",
+        "text": "Bot Hub",
+        "icon": "bot",
+        "command": "hub.open"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ]
+  },
+  "icon": "assets/icon.png",
+  "license": "MIT",
+  "repository": "https://github.com/ningzimu/orca-bot-hub",
+  "cover": {
+    "path": "docs/cover.webp",
+    "alt": "Bot Hub with the Inbox, Sessions tree and Courtyard side by side using demo data."
+  },
+  "screenshots": [
+    {
+      "path": "docs/screenshots/inbox-light.webp",
+      "theme": "light",
+      "alt": "Pinned replies and requests above working, snoozed and completed sessions in light mode."
+    },
+    {
+      "path": "docs/screenshots/inbox-dark.webp",
+      "theme": "dark",
+      "alt": "Pinned replies and requests above working, snoozed and completed sessions in dark mode."
+    },
+    {
+      "path": "docs/screenshots/tree-light.webp",
+      "theme": "light",
+      "alt": "Local and paired Atlas chats with project workspaces in the Sessions tree in light mode."
+    },
+    {
+      "path": "docs/screenshots/tree-dark.webp",
+      "theme": "dark",
+      "alt": "Local and paired Atlas chats with project workspaces in the Sessions tree in dark mode."
+    },
+    {
+      "path": "docs/screenshots/courtyard-light.webp",
+      "theme": "light",
+      "alt": "Bots grouped by activity across four areas of the forest courtyard in light mode."
+    },
+    {
+      "path": "docs/screenshots/courtyard-dark.webp",
+      "theme": "dark",
+      "alt": "Bots grouped by activity across four areas of the forest courtyard in dark mode."
+    }
+  ]
+}
