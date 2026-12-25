@@ -4,6 +4,16 @@ All notable changes to **Bot Hub for Orca** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-26
+
+### Changed
+- **Inbox triage aligned with live work**:
+  - Removed `Mark done` from active `Working` and `Needs you` rows and removed `Snooze` from `Needs you` rows across quick actions, context menus, and worker handlers, while keeping `Pin` available on every row and `Snooze` available for `Working` rows.
+  - Decoupled Inbox triage from live runtime state: snoozing a `Working` thread moves it to the `Snoozed` shelf in Inbox while preserving its real `Working` status across the header counters, bottom Orca status bar, **Sessions** tree, **Courtyard**, and side-chat close protection; clicking the `Working` counter now reveals pinned and snoozed active runs together.
+- **Shorter desktop notifications**:
+  - Simplified notification titles to `Name · Status` (`Needs you` / `Interrupted` / `Done`; `待拍板` / `中断` / `完成`), omitting the `[Local]` / `[本机]` prefix on the local machine and appending the machine name in parentheses only for paired remote hosts.
+  - Shortened fallback notification bodies to `Home chat` / `Item` (`主聊` / `待办`) and kept `hideNotificationDetails` limited to the short status label and generic session count.
+
 ## [0.1.1] - 2026-12-25
 
 ### Fixed

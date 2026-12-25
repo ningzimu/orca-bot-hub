@@ -61,8 +61,8 @@ All three views share one top bar with a machine filter, a scope switch (`All` /
 </details>
 
 - **Decisions first, noise at the bottom**: Pinned threads stay on top, followed by items waiting on your input, interruptions, and new replies. When nothing needs you, Inbox settles into `Inbox Zero`.
-- **Bottom-docked shelves**: `Working`, `Snoozed`, and `Done` stay neatly tucked at the bottom (`Done` collapses to a single summary line). When you search or filter and only bottom items match, they lift straight to the top.
-- **Snooze or mark done without missing real updates**: Snooze low-priority threads (`In 30m`, `In 1h`, `In 3h`, or `Tomorrow 9:00`) to stay quiet until later—while a fresh `Needs you` or error still wakes the thread early. Marking a thread `Done` only clears it from your local inbox without closing official Orca items, and brings it back if a new reply arrives.
+- **Bottom-docked shelves**: `Working`, `Snoozed`, and `Done` stay neatly tucked at the bottom (`Done` collapses to a single summary line). When you search or filter and only bottom items match, they lift straight to the top—and clicking the `Working` counter in the top bar reveals every active run, including pinned and snoozed ones.
+- **Triage that respects live work**: `Working` and `Needs you` rows hide `Mark done`, and `Needs you` rows also hide `Snooze`, so live tasks and waiting decisions are never dismissed by mistake. `Pin` is always available; snoozing a `Working` or low-priority thread (`In 30m`, `In 1h`, `In 3h`, or `Tomorrow 9:00`) moves it to `Snoozed` in Inbox while keeping its real `Working` status across the header, status bar, **Sessions**, **Courtyard**, and side-chat protections—normal completion stays quiet until the reminder is due, while a new `Needs you` or error wakes it early. Marking a finished thread `Done` only clears it from your local inbox without closing official Orca items, and brings it back when a new reply arrives.
 - **No accidental clicks**: If a background update shifts rows just as you move to click, moved rows pause briefly so you do not open the wrong conversation.
 
 ### 2. Sessions
@@ -156,7 +156,7 @@ orca plugin uninstall ningzimu.bot-hub
 | Where | Action | Result |
 | --- | --- | --- |
 | Any Inbox or Sessions row | **Click** | Jump straight to that chat or terminal |
-| Any Inbox or Sessions row | **Right-click** | Pin, Mark done, Snooze (`30m` / `1h` / `3h` / `Tomorrow 9:00`), Resume if interrupted, Copy ID / latest reply / path / branch, or Close side chat |
+| Any Inbox or Sessions row | **Right-click** | Pin, Mark done *(when not working or waiting on you)*, Snooze (`30m` / `1h` / `3h` / `Tomorrow 9:00`, *except `Needs you`*), Resume if interrupted, Copy ID / latest reply / path / branch, or Close side chat |
 | Sessions bot header | **Right-click** | Sweep side chats older than **3 days** or **7 days** |
 | Focused Inbox row | `Enter` / `Space` | Open the selected session |
 | Context menu | `↑` / `↓`, `Enter` | Navigate and trigger menu items |
@@ -172,7 +172,7 @@ Adjust these anytime under **Orca Settings → Plugins → Bot Hub for Orca**:
 | Setting | Default | What it controls |
 | --- | --- | --- |
 | **Language** (`language`) | `Follow Orca` (`auto`) | Switch between following Orca's language, English, or Simplified Chinese |
-| **Hide names and session details in notifications** (`hideNotificationDetails`) | `Off` | Show generic desktop alerts without machine names, bot names, or chat titles |
+| **Hide names and session details in notifications** (`hideNotificationDetails`) | `Off` | Show only the short status (`Needs you`, `Interrupted`, or `Done`) and a generic session count without machine names, bot names, or chat titles |
 | **Notify on interruptions and requests for input** (`notifyOnNeedsYou`) | `On` | Send a desktop alert when a session needs your decision or hits an error |
 | **Notify when a top-level bot finishes** (`notifyOnDone`) | `On` | Send a desktop alert when a top-level bot finishes working (muted while snoozed) |
 | **Include paired machines** (`includeRemoteEnvironments`) | `On` | Aggregate bots and projects from your paired Orca machines |
@@ -181,6 +181,8 @@ Adjust these anytime under **Orca Settings → Plugins → Bot Hub for Orca**:
 | **Fetch avatars over SSH** (`fetchRemoteAvatars`) | `Off` | Opt-in: load custom avatars for paired machines over passwordless SSH (uses each machine's name as the SSH host alias) |
 | **Refresh interval** (`pollIntervalSeconds`) | `5` seconds (`3`–`60`) | How often Bot Hub refreshes in the background |
 | **Orca CLI executable** (`orcaCliPath`) | *(auto-detect)* | Optional absolute path if Orca CLI is installed in a custom location |
+
+*Desktop notifications stay scannable: local alerts use `Name · Status` (for example, `Atlas · Done`), paired machines append the machine name in parentheses (for example, `Atlas · Needs you (Studio)`), and the body shows the session title or a concise `Home chat` / `Item` label.*
 
 ---
 
