@@ -14,9 +14,7 @@
   <img alt="UI Languages: EN / zh-CN" src="https://img.shields.io/badge/UI-EN%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-0f766e">
 </p>
 
-<p align="center">
-  <img src="docs/cover.webp" alt="Bot Hub with the Inbox, Sessions tree and Courtyard side by side using demo data." width="100%">
-</p>
+https://github.com/user-attachments/assets/f8b88a66-28c7-4f8e-8821-a19d9e3731e0
 
 ---
 
