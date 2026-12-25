@@ -8,8 +8,11 @@ import {
 } from "./collect.mjs";
 import { closeChats } from "./close.mjs";
 import {
+  canSettle,
+  canSnooze,
   cleanupBlocked,
   closeBlocked,
+  publicBucket,
   sessionId,
   validChatId,
   sessionSummary,
@@ -685,7 +688,7 @@ export function start(orca, run = cli) {
     signal = AbortSignal.any([signal, h.lifetime.signal]);
     if (op === "done") op = "settle";
     const t = triage.get(key);
-    const visibleBucket = t?.settledTurn || t?.snoozedUntil ? "idle" : r.bucket;
+    const visibleBucket = publicBucket(r.bucket, t?.snoozedUntil, t?.settledTurn);
     if (
       (["settle", "snooze", "unsettle"].includes(op) &&
         (turn !== r.turn || state !== r.state || bucket !== visibleBucket)) ||
@@ -693,6 +696,10 @@ export function start(orca, run = cli) {
     )
       throw Error(translate("turnChanged"));
     if (["pin", "settle", "snooze", "unsettle"].includes(op)) {
+      // Authorize against the live row before clearing history or saving flags.
+      if (op === "settle" && !canSettle(r)) throw Error(translate("busy"));
+      if (op === "snooze" && !canSnooze(r))
+        throw Error(translate("snoozeBlocked"));
       if (op === "snooze" && until !== null && !Number.isSafeInteger(until))
         throw Error(translate("invalidTime"));
       const dismissedHere =

@@ -1009,6 +1009,7 @@
         display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
       }
       .tree .leaf .hint { margin-left: auto; flex: none; width: auto; max-width: 64px; text-align: right; overflow: hidden; text-overflow: ellipsis; }
+      .tree .leaf.working .hint { max-width: 96px; }
       .garden-empty { position: absolute; z-index: 1; left: 50%; top: 44%; transform: translateX(-50%); background: var(--glass); color: var(--text); padding: 4px 8px; white-space: nowrap; border-radius: 10px; }
       .tree { font-variant-numeric: tabular-nums; }
       .tree .cnt { color: var(--muted); background: var(--wash); flex: none; }
@@ -1438,6 +1439,9 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
               ? format(ui.hours, {n:Math.floor(m / 60)})
               : format(ui.days, {n:Math.floor(m / 1440)});
       }
+      function elapsed(r) {
+        return format(ui.minutes, {n:Math.max(0, Math.floor((Date.now() - r.started) / 60000) || 0)});
+      }
       function rowTime(r) {
         const now = Date.now();
         if (r.snoozedUntil) {
@@ -1447,8 +1451,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
             ? format(ui.tomorrow, {time:d.toTimeString().slice(0, 5)})
             : format(ui.inMinutes, {n:Math.ceil((d - now) / 60000)});
         }
-        if (r.bucket === "working")
-          return format(ui.minutes, {n:Math.max(0, Math.floor((now - r.started) / 60000) || 0)});
+        if (r.bucket === "working") return elapsed(r);
         return r.updated ? relative(now - r.updated) : "";
       }
       const treeExpansion = new Map();
@@ -1489,6 +1492,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
       }
       function sessionTree(hosts) {
         const filtering = !!(treeFilter || $("#find").value.trim());
+        const runtime = r => r.bucket === "working" && r.started && !r.statusUnknown ? " " + elapsed(r) : "";
         function disclosure(parts, defaultOpen) {
           const key = JSON.stringify([filtering, ...parts]);
           if (!treeExpansion.has(key)) treeExpansion.set(key, filtering || defaultOpen);
@@ -1496,16 +1500,15 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           return { open, attrs: `data-branch="${esc(key)}" aria-expanded="${open}"` };
         }
         function link(r, css, content) {
-          const title = [r.name, titleOf(r), r.planned && ui.planned, treeStates[r.bucket],
+          const title = [r.name, titleOf(r), r.planned && ui.planned, treeStates[r.bucket] + runtime(r),
             r.ownershipUnknown && ui.ownershipUnknown,
             r.statusUnknown ? ui.unknownWork : r.offline && ui.cached].filter(Boolean).join(" · ");
           return `<button class="${css} ${r.bucket}" data-index="${indexOfRow.get(r)}" data-key="${esc(r.key)}" title="${esc(title)}" aria-label="${esc(title)}">${content}</button>`;
         }
         const caption = title => `<span class="tree-label">${esc(title)}</span>`;
         function leaf(r) {
-          const time = rowTime(r);
           const suffix = r.statusUnknown ? ui.unverified : r.planned ? ui.planned :
-            ["idle", "viewed"].includes(r.bucket) ? time : treeStates[r.bucket];
+            ["idle", "viewed"].includes(r.bucket) ? rowTime(r) : treeStates[r.bucket] + runtime(r);
           return link(r, "leaf", signal(r.bucket) + caption(titleOf(r)) +
             `<span class="hint">${esc(suffix)}</span>`);
         }
@@ -1520,7 +1523,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
             : '<span class="disclose" aria-hidden="true"></span>';
           const main = home
             ? link(home, "bot-link", avatar + caption(name) + signal(home.bucket) +
-                `<span class="hint">${ui.mainChat}</span>` + marks(list))
+                `<span class="hint">${ui.mainChat}${runtime(home)}</span>` + marks(list))
             : `<button class="bot-link" data-node="bot-main:${esc(name)}" title="${esc(name)}" aria-label="${esc(name)}" ${attrs}>${avatar}${caption(name)}${marks(list)}</button>`;
           return `<div class="tree-row" data-node="${esc(JSON.stringify([device(h), name]))}">${button}${main}</div>` +
             (open ? branch(children.map(leaf).join("")) : "");
@@ -1567,11 +1570,13 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         if (r.bucket !== "idle") return r.bucket;
         return r.planned || r.pinned || r.reactivated ? "ready" : "settled";
       }
+      const canSettle = r => r.bucket !== "working" && r.bucket !== "needs_you";
+      const canSnooze = r => r.bucket !== "needs_you";
       const filteringInbox = () => !!(treeFilter || env || scope !== "all" || $("#find").value.trim());
       function inboxFolds() {
         return filteringInbox() ? filteredFolds : folded;
       }
-      function inbox() {
+      function inbox(all) {
         const labels = {
           needs_you: ui.approval,
           interrupted: ui.interrupted,
@@ -1582,7 +1587,9 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           later: ui.later,
           settled: ui.settled,
         };
-        // Pinning changes placement only. Keep the worker's totals and each delegate's own row.
+        // Pinned workers still belong to Working. Snoozed workers belong to
+        // Later, so only actual filters can cause a "matched" difference.
+        const workingTotal = all.filter(r => shelf(r) === "working").length;
         const groups = groupBy(rows, shelf);
         for (const [key, list] of groups) {
           list.sort((a, b) => key === "later" ? a.snoozedUntil - b.snoozedUntil :
@@ -1590,14 +1597,17 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         }
         function countLabel(key) {
           const matched = groups.get(key).length;
-          const total = data.counts?.[key] ?? matched;
+          const total = key === "working" ? workingTotal : data.counts?.[key] ?? matched;
           return labels[key] + " · " + total + (total === matched ? "" : format(ui.matched,{n:matched}));
         }
         function statusBadge(r, i, done) {
           if (done)
             return `<span class="t-time" data-clock="${i}">${esc(rowTime(r))}</span>`;
-          if (r.snoozedUntil)
-            return `<span class="t-status snoozed">⏰ <span data-clock="${i}">${esc(rowTime(r))}</span></span>`;
+          if (r.snoozedUntil) {
+            const running = r.bucket === "working" && !r.statusUnknown
+              ? `<span class="t-status working"><i></i>${ui.running}</span> ` : "";
+            return running + `<span class="t-status snoozed">⏰ <span data-clock="${i}">${esc(rowTime(r))}</span></span>`;
+          }
           if (r.statusUnknown) return `<span class="t-status">${ui.unverified}</span>`;
           if (r.state === "planned") return `<span class="t-status">${ui.planned}</span>`;
           if (r.bucket === "needs_you")
@@ -1619,6 +1629,10 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
             bot = r.isBot || r.item;
           const action = (op, text, title) =>
             `<button data-index="${i}" data-action="${op}" title="${title}" aria-label="${title}">${text}</button>`;
+          const reminder = r.snoozedUntil ? action("wake", "⏰", ui.wake) :
+            canSnooze(r) ? action("later", "⏰", ui.snooze) : "";
+          const finish = done ? action("unsettle", "↩", ui.unsettle) :
+            canSettle(r) ? action("settle", "✓", ui.settle) : "";
           const title = [bot ? r.name : r.project || r.name, r.home ? ui.mainChat : chatLabel(r)]
             .filter((v, idx, a) => v && a.indexOf(v) === idx)
             .join(" · ");
@@ -1645,7 +1659,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
   <div class="t-title" title="${esc(title)}">${r.pinned ? `<span class="t-pin" title="${ui.pinned}">📌</span>` : ""}${iconHtml}<strong>${esc(title)}</strong></div>
   <div class="t-right">
    <span class="t-meta-slot">${statusBadge(r, i, done)}</span>
-   <div class="quick">${retryable(r) ? action("retry", "↻", ui.retry) : ""}${action("pin", "📌", r.pinned ? ui.unpin : ui.pin)}${r.snoozedUntil ? action("wake", "⏰", ui.wake) : action("later", "⏰", ui.snooze)}${done || r.settled ? action("unsettle", "↩", ui.unsettle) : action("settle", "✓", ui.settle)}</div>
+   <div class="quick">${retryable(r) ? action("retry", "↻", ui.retry) : ""}${action("pin", "📌", r.pinned ? ui.unpin : ui.pin)}${reminder}${finish}</div>
   </div>
  </div>
  <div class="t-sub">
@@ -1843,9 +1857,10 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           ) +
           "<hr>" +
           item("pin", r.pinned ? ui.unpin : ui.pin) +
-          item(done ? "unsettle" : "settle", done ? ui.unsettle : ui.settle) +
+          (done ? item("unsettle", ui.unsettle) : canSettle(r) ? item("settle", ui.settle) : "") +
           (r.snoozedUntil
             ? item("wake", ui.wake)
+            : !canSnooze(r) ? ""
             : `<div class="ctx-label">${ui.snooze}</div><div class="ctx-snooze">` +
               [format(ui.minutes,{n:30}), format(ui.hours,{n:1}), format(ui.hours,{n:3}), ui.delayTomorrow]
                 .map(
@@ -1880,6 +1895,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         if (!op) return await openRow(r);
         if (op === "retry") return await retry([r]);
         if (op === "later") {
+          if (!canSnooze(r) || r.snoozedUntil) return;
           menu = menu === r.key ? "" : r.key;
           menuRow = {...r};
           return render();
@@ -2008,7 +2024,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
               : mode === TREE
                 ? sessionTree(visibleHosts.filter(h => !env || device(h) === env))
               : mode === INBOX
-                ? inbox()
+                ? inbox(all)
                 : garden(
                         ($("main").clientWidth || window.innerWidth || 380) -
                           (window.innerWidth > 470 ? 24 : 20),
@@ -2129,6 +2145,10 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           if (b.dataset.treeStatus) {
             zonePage.clear();
             treeFilter = treeFilter === b.dataset.treeStatus ? "" : b.dataset.treeStatus;
+            if (treeFilter === "working") {
+              filteredFolds.delete("working");
+              filteredFolds.delete("later");
+            }
             return render();
           }
           if (b.dataset.scope) {

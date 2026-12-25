@@ -281,10 +281,10 @@ test("inbox keeps active delegates visible and puts pinned, settled and snoozed 
   );
   assert.deepEqual([...dock.matchAll(/data-fold="(\w+)" aria-expanded="(\w+)"/g)].map(m => m.slice(1)),
     [["working", "true"], ["later", "true"], ["settled", "false"]]);
-  run("model.rows[6].settled=true;folded.delete('settled');render(model)");
+  run("Object.assign(model.rows[6], {bucket:'idle',settled:true});folded.delete('settled');render(model)");
   assert.match(html(), /已搞定[\s\S]*title6/);
   run(
-    "model.rows[6].settled=false;model.rows[6].snoozedUntil=Date.now()+60000;render(model)",
+    "Object.assign(model.rows[6], {bucket:'working',settled:false,snoozedUntil:Date.now()+60000});render(model)",
   );
   assert.match(html(), /稍后处理[\s\S]*title6/);
   run("model.rows[6].snoozedUntil=null;folded.add('settled');render(model)");
@@ -302,7 +302,7 @@ test("pinning moves a worker once without changing the total or overriding snooz
   assert.match(run("$('#summary').innerHTML"), /工作中 · 2/);
   run("model.rows[6].snoozedUntil=Date.now()+60000;render(model)");
   assert.match(html(), /工作中 · 1[\s\S]*稍后处理 · 2[\s\S]*title6/);
-  run("Object.assign(model.rows[6], {snoozedUntil:null,settled:true});render(model)");
+  run("Object.assign(model.rows[6], {bucket:'idle',snoozedUntil:null,settled:true});render(model)");
   assert.doesNotMatch(html(), /title6/);
   assert.match(html(), /已搞定 · 2/);
   run("Object.assign(model.rows[1], {pinned:true,pinnedAt:200});render(model)");
@@ -334,7 +334,7 @@ test("shift guard locks only background moves for 500 ms", () => {
 test("settled pagination, search and zero state", () => {
   const { run, html } = inboxContext();
   run(
-    "model.rows=Array.from({length:11},(_,i)=>({...model.rows[0],key:String(i),title:'closed'+i,settled:true}));render(model)",
+    "model.rows=Array.from({length:11},(_,i)=>({...model.rows[0],key:String(i),title:'closed'+i,bucket:'idle',settled:true}));render(model)",
   );
   assert.match(html(), /Inbox Zero/);
   assert.doesNotMatch(html(), /closed0/);
@@ -357,7 +357,7 @@ test("inbox left-click jumps directly and right-click menu aligns T3 actions", a
   assert.equal(calls.at(-1).op, "open");
   // Context menu renders T3-aligned navigation, triage and copy items without detail drawer
   run(
-    "model.rows[0].env='local';model.rows[0].path='/tmp/repo';model.rows[0].branch='main';model.rows[0].reply='done';openCtx(model.rows[0], 20, 30)",
+    "Object.assign(model.rows[0], {env:'local',bucket:'review',path:'/tmp/repo',branch:'main',reply:'done'});openCtx(model.rows[0], 20, 30)",
   );
   const menuHtml = run("$('#ctxmenu').innerHTML");
   assert.doesNotMatch(menuHtml, /查看详情/);
@@ -372,6 +372,130 @@ test("inbox left-click jumps directly and right-click menu aligns T3 actions", a
     "复制分支名",
   ])
     assert.ok(menuHtml.includes(label), "missing menu item: " + label);
+});
+
+test("quick actions and the context menu agree on triage across live and quiet shelves", () => {
+  const { run, html } = inboxContext();
+  const snoozedUntil = Date.now() + 3600000;
+  for (const [state, actions] of [
+    [{ bucket: "needs_you" }, ["pin"]],
+    [{ bucket: "working" }, ["pin", "later"]],
+    [{ bucket: "working", snoozedUntil }, ["pin", "wake"]],
+    [{ bucket: "idle", snoozedUntil }, ["pin", "wake", "settle"]],
+    [{ bucket: "idle", settled: true }, ["pin", "later", "unsettle"]],
+    [{ bucket: "idle", planned: true }, ["pin", "later", "settle"]],
+    ...["review", "viewed", "interrupted"].map(bucket => [
+      { bucket }, ["pin", "later", "settle"],
+    ]),
+  ]) {
+    const row = { key: "sample", id: "side", env: "local", isBot: true, home: false,
+      name: "Alpha", title: "Sample", lastActivityAt: 1, ...state };
+    run(`folded.clear(); model.rows=[${JSON.stringify(row)}]; render(model); openCtx(rows[0])`);
+    const menu = run("$('#ctxmenu').innerHTML");
+    assert.deepEqual([...html().matchAll(/data-action="(\w+)"/g)].map(m => m[1]), actions);
+    for (const op of ["pin", "wake", "settle", "unsettle"])
+      assert.equal(menu.includes(`data-ctx="${op}"`), actions.includes(op));
+    assert.equal(menu.includes('class="ctx-snooze"'), actions.includes("later"));
+    assert.equal((menu.match(/data-ctx="delay\d"/g) || []).length, actions.includes("later") ? 4 : 0);
+    if (state.bucket === "working" || state.bucket === "needs_you") {
+      assert.match(menu, /data-ctx="close" disabled/);
+      assert.equal(run("oldChats(rows[0], 3).length"), 0);
+    }
+  }
+});
+
+test("working reminders send all four deadlines and wake against the running snapshot", async () => {
+  const { run, calls, html } = inboxContext();
+  const now = run("const now = Date.now(); Date.now = () => now; now");
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(9, 0, 0, 0);
+  const deadlines = [now + 1800000, now + 3600000, now + 10800000, +tomorrow];
+  for (const [i, until] of deadlines.entries()) {
+    await run("inboxClick(model.rows[2], 'later')");
+    assert.equal((html().match(/data-action="delay\d"/g) || []).length, 4);
+    await run(`inboxClick(model.rows[2], 'delay${i}')`);
+    assert.equal(calls.at(-1).op, "snooze");
+    assert.equal(calls.at(-1).bucket, "working");
+    assert.equal(calls.at(-1).until, until);
+  }
+  await run("model.rows[2].snoozedUntil=now+60000; render(model); inboxClick(model.rows[2], 'wake')");
+  assert.equal(calls.at(-1).op, "snooze");
+  assert.equal(calls.at(-1).bucket, "working");
+  assert.equal(calls.at(-1).until, 0);
+});
+
+test("Working filter reveals exactly the pinned, docked and deferred workers, even after folds", async () => {
+  const { run, html } = inboxContext();
+  run(`
+    const worker = model.rows[2], until = Date.now() + 1800000;
+    model.rows = [
+      worker,
+      {...worker, key:"pin", title:"pinned", pinned:true, pinnedAt:2},
+      {...worker, key:"later", title:"deferred", pinned:true, pinnedAt:3, snoozedUntil:until},
+      {...worker, key:"quiet", title:"quiet", bucket:"idle", snoozedUntil:until},
+      model.rows[0]
+    ];
+    function press(dataset) {
+      const b = { dataset, closest:()=>null };
+      return document.onclick({target:{closest:s=>s.startsWith("button,")?b:null}});
+    }
+    render(model);
+  `);
+  const header = () => run("$('#summary').innerHTML");
+  const keys = () => [...html().matchAll(/class="thread working"[^>]+data-key="([^"]+)"/g)].map(m => m[1]);
+  assert.match(header(), /工作中 · 3/);
+  assert.match(html(), /▾ 工作中 · 2（置顶 1）<\/button>/);
+  assert.doesNotMatch(html(), /匹配/);
+  assert.deepEqual(keys(), ["pin", "2", "later"]);
+  run("model.rows[1].pinned=false; render(model)");
+  assert.match(html(), /▾ 工作中 · 2<\/button>[\s\S]*pinned/);
+  run("model.rows[1].pinned=true; scope='bot'; render(model)");
+  await run("press({fold:'working'})");
+  await run("press({fold:'later'})");
+  assert.deepEqual(keys(), ["pin"]);
+  await run("press({treeStatus:'working'})");
+  assert.match(header(), /working on.*工作中 · 3/);
+  assert.deepEqual(keys(), ["pin", "2", "later"]);
+  assert.match(html(), /▾ 工作中 · 2（置顶 1）[\s\S]*▾ 稍后处理 · 1[\s\S]*deferred/);
+  assert.doesNotMatch(html(), /quiet|title0|匹配/);
+  run("$('#find').value='title2'; render()");
+  assert.match(header(), /工作中 · 1/);
+  assert.match(html(), /▾ 工作中 · 2（匹配 1）<\/button>/);
+  run("$('#find').value='deferred'; render()");
+  assert.match(header(), /工作中 · 1/);
+  assert.deepEqual(keys(), ["later"]);
+  assert.match(html(), /inbox-dock flat[\s\S]*稍后处理 · 1[\s\S]*t-status working.*工作中.*⏰.*30分后/);
+  assert.doesNotMatch(html(), /data-fold="working"|settled-row|Inbox Zero|没有匹配/);
+});
+
+test("snoozed side chats and projects retain elapsed time, group signals and courtyard positions", () => {
+  const { run, html } = inboxContext();
+  const started = Date.now() - 7 * 60000, snoozedUntil = started + 37 * 60000;
+  const bot = { env: "local", name: "Alpha", isBot: true, bucket: "idle" };
+  const active = { env: "local", bucket: "working", started, snoozedUntil, home: false };
+  const snapshot = sessionSummary([
+    { ...bot, key: "home", home: true },
+    { ...bot, ...active, key: "side", title: "Long side chat" },
+    { ...active, key: "project", name: "Sample", title: "Long project" },
+  ]);
+  run(`mode=TREE; treeExpansion.set(JSON.stringify([false,'local','bot','Alpha']),true);
+    render({...model, ...${JSON.stringify(snapshot)}})`);
+  const header = run("$('#summary').innerHTML");
+  assert.match(header, /工作中 · 2.*空闲 · 1/);
+  assert.equal((html().match(/<b class="working" title="工作中 · 1"/g) || []).length, 2);
+  assert.equal((html().match(/class="leaf working"[^>]*title="[^"]*工作中 7分"/g) || []).length, 2);
+  assert.doesNotMatch(html(), /30分后/);
+  run("mode=COURTYARD;render()");
+  assert.equal(run("$('#summary').innerHTML"), header);
+  assert.match(html(), /中庭广场 · 工作中<b>2<\/b>/);
+  assert.match(html(), /青青草坪 · 就绪<b>0<\/b>/);
+  assert.equal((html().match(/class="pawn working"/g) || []).length, 2);
+  assert.doesNotMatch(html(), /data-key="home"/);
+  run("mode=INBOX;render()");
+  assert.equal(run("$('#summary').innerHTML"), header);
+  assert.match(html(), /稍后处理 · 2/);
+  assert.doesNotMatch(html(), /data-fold="working"/);
 });
 
 test("only explicit side chats have close, only tree Bot groups have bulk cleanup", async () => {
@@ -805,15 +929,19 @@ test("crowded pavilion shows urgent turns and residents without a plaza task fir
 
 test("F1 and U1 changing turn or state dismisses menus, Escape, outside and navigation close snooze",async()=>{
   const {run,html}=inboxContext();
-  for (const patch of ["turn='new'","state='waiting'","bucket='working'"]) {
-    await run("openCtx(model.rows[0]);inboxClick(model.rows[0],'later')");
-    assert.match(html(),/class="times"[^>]*data-key="0"/);
-    run("model.rows[0]."+patch+";render(model)");
+  for (const patch of ["turn='new'","state='running'","bucket='working'","bucket='needs_you'"]) {
+    await run("openCtx(model.rows[1]);inboxClick(model.rows[1],'later')");
+    assert.match(html(),/class="times"[^>]*data-key="1"/);
+    run("model.rows[1]."+patch+";render(model)");
     assert.equal(run("ctxRow"),null);
+    assert.equal(run("menu"),"");
     assert.doesNotMatch(html(),/class="times"/);
   }
+  await run("inboxClick(model.rows[1],'later')");
+  assert.doesNotMatch(html(),/class="times"/);
   for(const close of ["document.onkeydown({key:'Escape'})","document.onclick({target:{closest:()=>null}})","resetView();render()"]){
-    await run("inboxClick(model.rows[0],'later')");
+    await run("inboxClick(model.rows[2],'later')");
+    assert.match(html(),/class="times"/);
     await run(close);
     assert.equal(run("menu"),"");
     assert.doesNotMatch(html(),/class="times"/);

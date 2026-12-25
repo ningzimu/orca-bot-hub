@@ -44,7 +44,11 @@ export function interrupted(r) {
       r.outcome !== "success")
   );
 }
-// Snooze and settle can mask a live status as idle in the public snapshot.
+export const canSettle = (r) =>
+  r.bucket !== "working" && r.bucket !== "needs_you";
+export const canSnooze = (r) => r.bucket !== "needs_you";
+
+// Fresh CLI roster entries may only have a runtime state, without a bucket.
 export function closeBlocked(r) {
   return !!(
     r.stale ||
@@ -156,7 +160,9 @@ export function notice(r, s, old, settings, now, baseline, lang = "en") {
     settings.notifyOnNeedsYou !== false &&
     (s.bucket !== old?.bucket || s.turn !== old?.turn)
   )
-    title = s.bucket === "interrupted" ? m.interrupted : m.notificationInput;
+    title = s.bucket === "interrupted"
+      ? m.notificationInterrupted
+      : m.notificationInput;
   if (
     s.finished &&
     ["review", "viewed"].includes(s.bucket) &&
@@ -165,11 +171,11 @@ export function notice(r, s, old, settings, now, baseline, lang = "en") {
     settings.notifyOnDone !== false
   )
     title = m.notificationDone;
-  if (title && settings.hideNotificationDetails === true) return title;
-  if (title)
-    return (
-      "[" + machine(r.env, lang) + "] " + (r.name || m.worker) + " " + title
-    );
+  if (!title || settings.hideNotificationDetails === true) return title;
+  const host = !r.env || r.env === "local"
+    ? ""
+    : m.notificationHost.replace("{host}", () => r.env);
+  return `${r.name?.trim() || m.worker} · ${title}${host}`;
 }
 export function assemble(
   env,
@@ -509,8 +515,13 @@ export function assemble(
   return rows;
 }
 
-// A session has one public state across the tree, inbox and status bar.
-// Keep the live state in the worker so waking or reopening restores it.
+// Quiet replies and errors, but keep live work visible outside its Inbox shelf.
+// Action receipts must match the same projection as the panel snapshot.
+export function publicBucket(bucket, snoozedUntil, settled) {
+  if (bucket === "working" || bucket === "needs_you") return bucket;
+  return snoozedUntil || settled ? "idle" : bucket;
+}
+
 export function sessionSummary(sessions) {
   const counts = Object.fromEntries(Object.keys(labels).map((k) => [k, 0]));
   const rows = [],
@@ -518,10 +529,12 @@ export function sessionSummary(sessions) {
     active = new Set();
   const botKey = (env, name) => JSON.stringify([env, name]);
   for (const source of sessions) {
-    const row =
-      source.snoozedUntil || source.settled
-        ? { ...source, bucket: "idle" }
-        : source;
+    const bucket = publicBucket(
+      source.bucket,
+      source.snoozedUntil,
+      source.settled,
+    );
+    const row = bucket === source.bucket ? source : { ...source, bucket };
     counts[row.bucket]++;
     if (row.bucket !== "idle") {
       if (row.isBot || row.item)
@@ -557,14 +570,16 @@ export function triageState(r, previous = {}, now = Date.now(), action = {}) {
   if (
     t.snoozedUntil &&
     (now >= t.snoozedUntil ||
-      (["needs_you", "interrupted"].includes(r.bucket) &&
+      !canSnooze(r) ||
+      (r.bucket === "interrupted" &&
         (entered || t.snoozedTurn !== r.turn)))
   )
     wake();
   if (
     t.settledTurn &&
     (t.settledTurn !== r.turn ||
-      (entered && ["working", "needs_you", "interrupted"].includes(r.bucket)))
+      !canSettle(r) ||
+      (entered && r.bucket === "interrupted"))
   ) {
     delete t.settledTurn;
     t.activeTurn = r.turn;
@@ -579,6 +594,7 @@ export function triageState(r, previous = {}, now = Date.now(), action = {}) {
       else delete t.pinnedAt;
       break;
     case "snooze":
+      if (!canSnooze(r)) break;
       wake();
       delete t.settledTurn;
       if (action.until > now) {
@@ -587,6 +603,7 @@ export function triageState(r, previous = {}, now = Date.now(), action = {}) {
       }
       break;
     case "settle":
+      if (!canSettle(r)) break;
       wake();
       delete t.activeTurn;
       t.settledTurn = r.turn;

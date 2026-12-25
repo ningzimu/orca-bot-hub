@@ -217,6 +217,106 @@ test("F1 old snooze/done actions cannot hide a new turn or same-turn hand-raise"
   assert.equal(f.row().bucket, "needs_you");
 });
 
+test("current and concurrent RPCs cannot settle live work or defer input, even via done", async (t) => {
+  const f = setup(t, { chats: [{ ...side, state: "working" }] });
+  await flush();
+  const until = Date.now() + 60000;
+  async function rejectActions(ops) {
+    const row = f.row(), writes = f.writes.length, posts = f.posts.length;
+    await Promise.all(ops.map(op =>
+      assert.rejects(f.rpc.act({ ...row, op, until }), {
+        message: op === "snooze" ? "待拍板时无法暂缓" : "正在工作或等待回复",
+      }),
+    ));
+    assert.deepEqual(f.row(), row);
+    assert.equal(f.writes.length, writes);
+    assert.equal(f.posts.length, posts);
+  }
+  await rejectActions(["settle", "done"]);
+  await f.rpc.act({ ...f.row(), op: "snooze", until });
+  assert.equal(f.row().bucket, "working");
+  assert.equal(f.row().snoozedUntil, until);
+  await rejectActions(["settle", "done"]);
+  await assert.rejects(f.rpc.act({ ...f.row(), bucket: "idle", op: "settle" }), /更新/);
+  await f.rpc.act({ ...f.row(), op: "snooze", until: 0 });
+  assert.equal(f.row().snoozedUntil, null);
+  f.chats[0].state = "waiting";
+  await f.refresh();
+  assert.equal(f.row().bucket, "needs_you");
+  await rejectActions(["settle", "done", "snooze"]);
+  await f.rpc.act({ ...f.row(), op: "pin" });
+  assert.ok(f.row().pinned);
+  await f.rpc.act({ ...f.row(), op: "pin" });
+  assert.ok(!f.row().pinned);
+});
+
+test("startup repairs forbidden marks for the same bucket and turn and persists once", async (t) => {
+  const chats = ["working", "waiting", "needs_you"].map((state, i) => ({
+    ...side, id: "saved" + i, state,
+  }));
+  const rows = assemble("local", { worktrees: [] }, [], [{ name: "A", chats, items: [] }]);
+  const triage = rows.map((row, i) => {
+    const { bucket, turn } = transition(row);
+    const mark = i === 2
+      ? { snoozedUntil: Date.now() + 60000, snoozedTurn: turn }
+      : { settledTurn: turn, dismissedHere: true };
+    return [row.key, { pinnedAt: 42, bucket, ...mark }];
+  });
+  const db = new Map([["inbox.v2", { version: 2, triage, marks: [] }]]);
+  const f = setup(t, { chats, db });
+  await flush();
+  assert.equal(f.rpc.state().counts.working, 1);
+  assert.equal(f.rpc.state().counts.needs_you, 2);
+  for (const { id, key } of rows) {
+    const r = f.row(id);
+    assert.ok(r.pinned && !r.settled && !r.snoozedUntil);
+    assert.deepEqual(new Map(db.get("inbox.v2").triage).get(key), {
+      pinnedAt: 42, activeTurn: r.turn,
+    });
+  }
+  await f.refresh();
+  assert.equal(f.writes.length, 1);
+  assert.deepEqual(f.notices(), []);
+});
+
+test("snoozed work keeps its global status, active Bot and both side-chat close guards", async (t) => {
+  const f = setup(t, { chats: [
+    { id: "home", home: true, state: "idle" },
+    { ...side, state: "working" },
+  ] });
+  await flush();
+  const before = f.rpc.state();
+  const bar = () => f.hostCalls.findLast(([op]) => op === "statusBar.update")[1].text;
+  assert.match(bar(), /工作中 1/);
+  const until = Date.now() + 3600000;
+  await f.rpc.act({ ...f.row(), op: "snooze", until });
+  await f.refresh();
+  assert.deepEqual(f.rpc.state().counts, before.counts);
+  assert.match(bar(), /工作中 1/);
+  assert.equal(f.row().bucket, "working");
+  assert.equal(f.row().snoozedUntil, until);
+  assert.ok(f.row("home").rootOnly);
+  assert.ok(f.row().closeBlocked && f.row().cleanupBlocked);
+  for (const days of [undefined, 3, 7]) {
+    const result = await f.rpc["bot.closeChats"]({
+      botName: "A", envId: "local", chatIds: [side.id], activity: [side.lastActivityAt], days,
+    });
+    assert.equal(result.skippedCount, 1);
+    assert.equal(result.closedCount, 0);
+    await flush();
+  }
+  assert.ok(!f.calls.some(({ args }) => args[2] === "close"));
+  f.chats[1].state = "done";
+  await f.refresh();
+  assert.equal(f.row().bucket, "idle");
+  assert.equal(f.row().snoozedUntil, until);
+  assert.ok(!f.row("home").rootOnly);
+  assert.match(bar(), /工作中 0/);
+  assert.deepEqual(f.notices(), []);
+  await f.rpc.act({ ...f.row(), op: "settle" });
+  assert.ok(f.row().settled && !f.row().snoozedUntil);
+});
+
 test("F2 envId scopes cache, stale polls, triage, item lookup and navigation across a same-name rebind", async (t) => {
   const slow = Promise.withResolvers();
   let block = false;
@@ -1276,7 +1376,7 @@ test("P1-03 absent state is not completion, recovery reports exactly one finish"
   assert.ok(!f.row().offline && !f.row().statusUnknown);
   assert.equal(f.row().bucket, "review");
   assert.equal(f.notices().length, 1);
-  assert.match(f.notices()[0].title, /任务刚完成/);
+  assert.deepEqual(f.notices()[0], { title: "A · 完成", body: "T1" });
 });
 
 test("P1-03 a surviving runtime source keeps its own rows actionable", async (t) => {
@@ -1293,6 +1393,34 @@ test("P1-03 a surviving runtime source keeps its own rows actionable", async (t)
   assert.ok(!f.row().offline && f.row().canSend);
   assert.ok(f.row("other").offline && f.row("other").statusUnknown);
   assert.equal(f.row("other").state, "unknown");
+});
+
+test("snoozed work wakes immediately on input or interruption with short, privacy-aware notifications", async (t) => {
+  for (const [language, state, status, suffix, count] of [
+    ["en", "waiting", "Needs you", " (node-a)", "1 session"],
+    ["zh-CN", "failed", "中断", "（node-a）", "1 个会话"],
+  ]) {
+    for (const hideNotificationDetails of [false, true]) {
+      const f = setup(t, {
+        discovery: remote("paired"),
+        chats: [{ ...side, state: "working" }],
+        readSettings: () => ({ language, hideNotificationDetails }),
+      });
+      await flush();
+      for (const r of f.rpc.state().rows) {
+        await f.rpc.act({ ...r, op: "snooze", until: Date.now() + 3600000 });
+      }
+      assert.equal(f.rpc.state().rows.length, 2);
+      assert.ok(f.rpc.state().rows.every(r => r.snoozedUntil));
+      f.chats[0].state = state;
+      await f.refresh();
+      assert.ok(f.rpc.state().rows.every(r => !r.snoozedUntil));
+      const expected = ["", suffix].map(host => hideNotificationDetails
+        ? { title: status, body: count }
+        : { title: "A · " + status + host, body: "Side" });
+      assert.deepEqual(f.notices().sort((a, b) => a.title.length - b.title.length), expected);
+    }
+  }
 });
 
 test("P1-08 a snoozed completion never consumes the next hand-raise's cooldown", async (t) => {
@@ -1313,6 +1441,23 @@ test("P1-08 a snoozed completion never consumes the next hand-raise's cooldown",
     );
     assert.equal(f.notices().length, 1);
   }
+});
+
+test("a deadline restores running work without resetting its clock or suppressing the next completion", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = setup(t, { chats: [{ ...side, state: "working" }] });
+  await flush();
+  const { started } = f.row();
+  await f.rpc.act({ ...f.row(), op: "snooze", until: Date.now() + 60000 });
+  t.mock.timers.tick(60000);
+  await f.refresh();
+  assert.equal(f.row().started, started);
+  assert.equal(f.row().bucket, "working");
+  assert.equal(f.row().snoozedUntil, null);
+  assert.deepEqual(f.notices(), []);
+  f.chats[0].state = "done";
+  await f.refresh();
+  assert.deepEqual(f.notices(), [{ title: "A · 完成", body: "Side" }]);
 });
 
 test("P1-08 an expired snooze restores the row without replaying the completion", async (t) => {

@@ -96,9 +96,9 @@ test("panel view and active 3 minute expiry", () => {
   assert.equal(transition(active, s, 180100).bucket, "idle");
 });
 test("only root completion, never bootstrap, worker or child", () => {
-  assert.match(
+  assert.equal(
     notice(root, done, running, {}, 1000, false),
-    /^\[node-a\].*completed/,
+    "Bot · Done (node-a)",
   );
   assert.equal(notice(root, done, running, {}, 1000, true), undefined);
   for (const child of [{ delegatedFrom: "Alice" }, { isBot: false }])
@@ -178,11 +178,12 @@ test("local/remote alerts, cooldown and exact retry address", () => {
   for (const state of ["permission", "waiting", "blocked", "done"]) {
     const r = { ...root, env: "local", state, interrupted: state === "done" };
     const s = transition(r);
-    assert.match(notice(r, s, null, {}, 0, false), /^\[Local\]/);
+    const status = state === "done" ? "Interrupted" : "Needs you";
+    assert.equal(notice(r, s, null, {}, 0, false), "Bot · " + status);
     assert.equal(notice(r, s, { notified: 0 }, {}, 29999, false), undefined);
-    assert.match(
+    assert.equal(
       notice(root, s, { notified: 0 }, {}, 30000, false),
-      /^\[node-a\]/,
+      "Bot · " + status + " (node-a)",
     );
   }
   assert.deepEqual(retryArgs("abc").slice(0, 3), [
@@ -258,7 +259,7 @@ test("worker keeps remote cache, scopes actions and rejects stale or duplicate r
   state = "done";
   handles.refresh();
   await settle();
-  assert.deepEqual(alerts, ["[node-a] Bot 异常中断"]);
+  assert.deepEqual(alerts, ["Bot · 中断（node-a）"]);
   handles.refresh();
   await settle();
   assert.equal(alerts.length, 1);
@@ -361,17 +362,41 @@ test("roster includes the calling Bot even when otherBots excludes it", async ()
   assert.deepEqual((await job).names, ["Atlas", "Nova"]);
   assert.deepEqual(queried, ["Atlas", "Nova"]);
 });
-test("notification text never takes the prompt or reply and preserves Unicode", () => {
+test("notification titles use short localized states and only identify remote hosts", () => {
+  for (const [lang, suffix, fallback, statuses] of [
+    ["en", " (studio)", "Worker", ["Done", "Needs you", "Interrupted"]],
+    ["zh-CN", "（studio）", "协作任务", ["完成", "待拍板", "中断"]],
+  ]) {
+    for (const [i, state] of ["done", "waiting", "failed"].entries()) {
+      for (const env of ["local", "studio"]) {
+        const r = { ...root, state, name: "Alpha", env, title: "Private" };
+        const s = transition(r, running);
+        const title = (name, hideNotificationDetails = false) =>
+          notice({ ...r, name }, s, running, { hideNotificationDetails }, 1000, false, lang);
+        const expected = statuses[i] + (env === "local" ? "" : suffix);
+        assert.equal(title(r.name), "Alpha · " + expected);
+        assert.equal(title(""), fallback + " · " + expected);
+        assert.equal(title(r.name, true), statuses[i]);
+      }
+    }
+  }
+});
+test("notification bodies use short fallbacks, respect privacy and keep 48 whole graphemes", () => {
   const row = { ask: "private", reply: "private" };
-  assert.equal(notificationBody(row), "Open Bot Hub for details.");
-  assert.equal(
-    notificationBody({ ...row, item: true, title: " Home " }),
-    "Open the item for details.",
-  );
-  assert.equal(
-    notificationBody({ ...row, title: "标题" + "😀".repeat(60) }),
-    "标题" + "😀".repeat(46),
-  );
+  for (const [lang, home, item, count] of [
+    ["en", "Home chat", "Item", "1 session"],
+    ["zh-CN", "主聊", "待办", "1 个会话"],
+  ]) {
+    for (const patch of [{}, { title: " Home " }, { home: true, title: "Private" }]) {
+      const chat = { ...row, ...patch };
+      assert.equal(notificationBody(chat, lang), home);
+      assert.equal(notificationBody({ ...chat, item: true }, lang), item);
+      assert.equal(notificationBody(chat, lang, true), count);
+    }
+    const side = { ...row, title: "  标题" + "👩‍💻".repeat(60) };
+    assert.equal(notificationBody(side, lang), "标题" + "👩‍💻".repeat(46));
+    assert.equal(notificationBody(side, lang, true), count);
+  }
 });
 test("development and installed plugin keys", () => {
   assert.equal(
@@ -556,15 +581,41 @@ test("readLocalAvatar validates magic bytes, caches by mtime and ignores invalid
 });
 
 import { sessionSummary, triageState } from "../src/model.mjs";
+test("triage enforces live status independently of pinning or the current shelf", () => {
+  for (const bucket of ["working", "needs_you", "review", "viewed", "interrupted", "idle"]) {
+    const r = { bucket, turn: "one" };
+    const apply = (t, op) => triageState(r, t, 10, { op, until: 100 });
+    const pinned = apply({}, "pin");
+    const later = apply(pinned, "snooze");
+    const settled = apply(pinned, "settle");
+    assert.equal(pinned.pinnedAt, 10);
+    assert.equal(!!later.snoozedUntil, bucket !== "needs_you");
+    assert.equal(!!settled.settledTurn, !["working", "needs_you"].includes(bucket));
+    assert.deepEqual(apply(later, "settle"), bucket === "working" ? later : settled);
+    assert.deepEqual(apply(settled, "snooze"), later);
+    for (const mark of [pinned, later, settled]) {
+      assert.equal(mark.pinnedAt, 10);
+      const unpinned = apply(mark, "pin");
+      assert.equal(unpinned.pinnedAt, undefined);
+      assert.deepEqual(apply(unpinned, "pin"), mark);
+    }
+    if (settled.settledTurn) {
+      const reopened = apply(settled, "unsettle");
+      assert.equal(reopened.settledTurn, undefined);
+      assert.equal(reopened.activeTurn, r.turn);
+    }
+  }
+});
 test("snooze stays quiet on background completion and wakes on deadline or new hand-raise", () => {
   const r = { turn: "1", bucket: "review" };
   const t = triageState(r, {}, 10, { op: "snooze", until: 100 });
   assert.equal(triageState(r, t, 99).snoozedUntil, 100);
   // T3 semantics: a normal background completion does not break snooze early
-  assert.equal(
-    triageState({ ...r, turn: "2", bucket: "review" }, t, 20).snoozedUntil,
-    100,
-  );
+  for (const bucket of ["working", "review", "viewed", "idle"])
+    assert.equal(
+      triageState({ ...r, turn: "2", bucket }, t, 20).snoozedUntil,
+      100,
+    );
   assert.equal(triageState(r, t, 100).snoozedUntil, undefined);
   for (const change of [
     { bucket: "needs_you" },
@@ -621,21 +672,33 @@ test("workspace dots never skip a newer active tab to resurrect a historical pro
   // A real unread project does not expire just because it was completed yesterday.
   assert.deepEqual(buckets([old]), ["review"]);
 });
-test("one summary keeps pinned delegates actionable, quiets triaged turns and restores them on wake", () => {
+test("the summary quiets triaged replies and errors but keeps snoozed work active", () => {
   const rows = [
     { bucket: "review", delegatedFrom: "A", pinned: true },
     { bucket: "review", snoozedUntil: 100 },
-    { bucket: "working", settled: true },
+    { bucket: "interrupted", settled: true },
+    { bucket: "viewed", snoozedUntil: 100 },
+    { bucket: "working", snoozedUntil: 100, started: 20, delegatedFrom: "B" },
+    { bucket: "idle", home: true, isBot: true, name: "B" },
   ];
   const result = sessionSummary(rows);
   assert.equal(result.counts.review, 1);
-  assert.equal(result.counts.working, 0);
-  assert.equal(result.counts.idle, 2);
-  assert.equal(result.inboxIdle.length, 2);
+  assert.equal(result.counts.working, 1);
+  assert.equal(result.counts.idle, 4);
+  assert.equal(result.counts.interrupted, 0);
+  assert.equal(result.counts.viewed, 0);
+  assert.equal(result.inboxIdle.length, 3);
+  assert.deepEqual(result.rows[1], rows[4]);
+  assert.equal(result.rows[2].rootOnly, true);
   delete rows[1].snoozedUntil;
   delete rows[2].settled;
-  assert.equal(sessionSummary(rows).counts.review, 2);
-  assert.equal(sessionSummary(rows).counts.working, 1);
+  delete rows[3].snoozedUntil;
+  delete rows[4].snoozedUntil;
+  const { counts } = sessionSummary(rows);
+  assert.equal(counts.review, 2);
+  assert.equal(counts.interrupted, 1);
+  assert.equal(counts.viewed, 1);
+  assert.equal(counts.working, 1);
 });
 test("worker restores pin, snooze and settle alongside legacy marks", async (t) => {
   const db = new Map(),

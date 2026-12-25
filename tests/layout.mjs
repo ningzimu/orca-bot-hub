@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
-import { sessionSummary, labels } from "../src/model.mjs";
+import { publicBucket, sessionSummary, labels } from "../src/model.mjs";
 
 function exercise() {
   const hosts = [
@@ -569,6 +569,30 @@ function exercise() {
     { ...bots[1], bucket: "needs_you" },
   ];
   const later = { ...bots[2], snoozedUntil: Date.now() + 3600000 };
+  // Exercise the real status click and keyed DOM updates with all three
+  // placements of running work, including a snoozed pin on a narrow screen.
+  const background = { ...projects[2], pinned: true, started: Date.now() - 420000,
+    snoozedUntil: later.snoozedUntil };
+  render({ hosts, ...sessionSummary([
+    projects[0], { ...projects[1], pinned: true }, background, later, active[1],
+  ]) });
+  const workingTile = document.querySelector('[data-tree-status="working"]');
+  workingTile.click();
+  const deferred = document.querySelector(".later .thread.working");
+  if (
+    workingTile.querySelector("strong").textContent !== "3" ||
+    document.querySelectorAll(".thread").length !== 3 ||
+    !document.querySelector(".inbox-top .thread.working .t-pin") ||
+    !document.querySelector(".shelf.working .thread.working") ||
+    !deferred?.querySelector('[data-action="wake"]') ||
+    document.querySelector('[data-action="settle"]') ||
+    deferred.scrollWidth > deferred.clientWidth ||
+    box(deferred.querySelector(".t-status.snoozed")).top >=
+      box(deferred.querySelector(".t-status.working")).bottom ||
+    !deferred.querySelector(".t-status.snoozed").textContent.includes("60")
+  )
+    result.dockErrors++;
+  workingTile.click();
   const dock = { working: projects[0], later, settled: bots[3] };
   const root = document.scrollingElement;
   function checkInbox(top, keys, extra = []) {
@@ -932,7 +956,7 @@ try {
           messages[locale],
         )});const labels=${JSON.stringify(
           labels,
-        )};${sessionSummary.toString()};window.exercise = ${exercise.toString()}</script></body>`,
+        )};${publicBucket.toString()};${sessionSummary.toString()};window.exercise = ${exercise.toString()}</script></body>`,
       );
     const widths = [280, 320, 341, 360, 420, 540, 645, 960];
     const frames = widths.map(

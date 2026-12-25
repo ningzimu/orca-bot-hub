@@ -257,7 +257,7 @@ test("worker remembers host locale, switches settings, keeps status short and hi
   await flush();
   assert.deepEqual(notices, [
     {
-      title: messages["zh-CN"].interrupted,
+      title: "中断",
       body: messages["zh-CN"].notificationCount,
     },
   ]);
