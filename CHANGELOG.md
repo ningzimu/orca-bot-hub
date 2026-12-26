@@ -4,6 +4,15 @@ All notable changes to **Bot Hub for Orca** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-12-27
+
+### Fixed
+- Unrelated replies in a linked chat no longer replace an item's preview, bring a dismissed item back to Inbox or mark it as interrupted. Clicking the item still opens the linked chat.
+- Item updates, new comments and activity from linked workers can bring dismissed items back. Existing dismissals carry over for quiet items on upgrade.
+
+### Changed
+- Use `Dismiss locally` on `Planned` or `Waiting` items to move them to `Done` in Bot Hub while keeping them open in Orca. Use `Restore to Inbox` to bring them back. `Working` and `Needs you` rows stay protected.
+
 ## [0.1.2] - 2026-12-26
 
 ### Changed
