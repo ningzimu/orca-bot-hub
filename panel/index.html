@@ -1490,6 +1490,11 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         }
         return groups;
       }
+      const waitingItem = r => r.item && r.state === "waiting";
+      const itemLabel = r => r.bucket !== "idle" ? "" :
+        waitingItem(r) ? ui.itemWaiting : r.planned ? ui.planned : "";
+      const settleLabel = r => r.item ? ui.dismissItem : ui.settle;
+      const restoreLabel = r => r.item ? ui.restoreItem : ui.unsettle;
       function sessionTree(hosts) {
         const filtering = !!(treeFilter || $("#find").value.trim());
         const runtime = r => r.bucket === "working" && r.started && !r.statusUnknown ? " " + elapsed(r) : "";
@@ -1500,15 +1505,15 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           return { open, attrs: `data-branch="${esc(key)}" aria-expanded="${open}"` };
         }
         function link(r, css, content) {
-          const title = [r.name, titleOf(r), r.planned && ui.planned, treeStates[r.bucket] + runtime(r),
+          const title = [r.name, titleOf(r), itemLabel(r), treeStates[r.bucket] + runtime(r),
             r.ownershipUnknown && ui.ownershipUnknown,
             r.statusUnknown ? ui.unknownWork : r.offline && ui.cached].filter(Boolean).join(" · ");
           return `<button class="${css} ${r.bucket}" data-index="${indexOfRow.get(r)}" data-key="${esc(r.key)}" title="${esc(title)}" aria-label="${esc(title)}">${content}</button>`;
         }
         const caption = title => `<span class="tree-label">${esc(title)}</span>`;
         function leaf(r) {
-          const suffix = r.statusUnknown ? ui.unverified : r.planned ? ui.planned :
-            ["idle", "viewed"].includes(r.bucket) ? rowTime(r) : treeStates[r.bucket] + runtime(r);
+          const suffix = r.statusUnknown ? ui.unverified : itemLabel(r) ||
+            (["idle", "viewed"].includes(r.bucket) ? rowTime(r) : treeStates[r.bucket] + runtime(r));
           return link(r, "leaf", signal(r.bucket) + caption(titleOf(r)) +
             `<span class="hint">${esc(suffix)}</span>`);
         }
@@ -1568,7 +1573,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         if (r.snoozedUntil) return "later";
         if (r.settled) return "settled";
         if (r.bucket !== "idle") return r.bucket;
-        return r.planned || r.pinned || r.reactivated ? "ready" : "settled";
+        return r.planned || waitingItem(r) || r.pinned || r.reactivated ? "ready" : "settled";
       }
       const canSettle = r => r.bucket !== "working" && r.bucket !== "needs_you";
       const canSnooze = r => r.bucket !== "needs_you";
@@ -1609,7 +1614,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
             return running + `<span class="t-status snoozed">⏰ <span data-clock="${i}">${esc(rowTime(r))}</span></span>`;
           }
           if (r.statusUnknown) return `<span class="t-status">${ui.unverified}</span>`;
-          if (r.state === "planned") return `<span class="t-status">${ui.planned}</span>`;
+          if (itemLabel(r)) return `<span class="t-status">${itemLabel(r)}</span>`;
           if (r.bucket === "needs_you")
             return `<span class="t-status needs_you"><i></i>${ui.waiting}</span>`;
           if (r.bucket === "interrupted")
@@ -1631,8 +1636,8 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
             `<button data-index="${i}" data-action="${op}" title="${title}" aria-label="${title}">${text}</button>`;
           const reminder = r.snoozedUntil ? action("wake", "⏰", ui.wake) :
             canSnooze(r) ? action("later", "⏰", ui.snooze) : "";
-          const finish = done ? action("unsettle", "↩", ui.unsettle) :
-            canSettle(r) ? action("settle", "✓", ui.settle) : "";
+          const finish = done ? action("unsettle", "↩", restoreLabel(r)) :
+            canSettle(r) ? action("settle", "✓", settleLabel(r)) : "";
           const title = [bot ? r.name : r.project || r.name, r.home ? ui.mainChat : chatLabel(r)]
             .filter((v, idx, a) => v && a.indexOf(v) === idx)
             .join(" · ");
@@ -1857,7 +1862,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           ) +
           "<hr>" +
           item("pin", r.pinned ? ui.unpin : ui.pin) +
-          (done ? item("unsettle", ui.unsettle) : canSettle(r) ? item("settle", ui.settle) : "") +
+          (done ? item("unsettle", restoreLabel(r)) : canSettle(r) ? item("settle", settleLabel(r)) : "") +
           (r.snoozedUntil
             ? item("wake", ui.wake)
             : !canSnooze(r) ? ""

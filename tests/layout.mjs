@@ -509,6 +509,21 @@ function exercise() {
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
     );
   if (focusRow.tabIndex !== 0 || clicks !== 2) result.auditErrors++;
+  const waiting = {
+    key: "item", id: "item", env: "local", name: "Atlas", item: true,
+    title: "Review pending ".repeat(20), ask: "Wait for feedback ".repeat(20),
+    state: "waiting", bucket: "idle",
+  };
+  render({ hosts, ...sessionSummary([waiting]) });
+  const itemRow = document.querySelector(".inbox-top .thread");
+  if (itemRow?.querySelector(".t-status")?.textContent !== ui.itemWaiting ||
+      itemRow?.querySelector('[data-action="settle"]')?.title !== ui.dismissItem ||
+      itemRow.scrollWidth > itemRow.clientWidth) result.auditErrors++;
+  context(itemRow);
+  const dismiss = document.querySelector('#ctxmenu [data-ctx="settle"] span');
+  if (dismiss?.textContent !== ui.dismissItem || dismiss.scrollWidth > dismiss.clientWidth)
+    result.overlayErrors++;
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   const picture = "data:image/png;base64," + "AAAA".repeat(40000);
   const portraits = [
     {

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as flush } from "node:timers/promises";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import activate, { start, deactivate, openTarget } from "../src/worker.mjs";
 import { cli, collector } from "../src/collect.mjs";
 import {
@@ -317,6 +317,125 @@ test("snoozed work keeps its global status, active Bot and both side-chat close 
   assert.ok(f.row().settled && !f.row().snoozedUntil);
 });
 
+function itemHub(t, items, db = new Map()) {
+  return setup(t, {
+    db,
+    chats: [{ id: "home", home: true, lastSaid: "Chat reply", state: "done" }],
+    intercept(_, args) {
+      if (args[1] === "item") {
+        assert.equal(args[2], "list");
+        return { items };
+      }
+      if (args[0] === "agent")
+        return { agents: [{ orcaSessionId: "home", lastAssistantMessage: "API error: chat only" }] };
+      if (args[2] === "open")
+        return { chatId: args[3], bot: "A", focused: true };
+    },
+  });
+}
+
+test("settled planned and waiting items ignore Home replies, errors and agent fallbacks", async (t) => {
+  const items = ["planned", "waiting"].map((status) => ({
+    uid: status, status, version: 1, lastEventId: "e1", chat: { id: "home" },
+    doneMeans: "Publish draft", wait: status === "waiting" ? { text: "Review pending" } : null,
+  }));
+  const f = itemHub(t, items);
+  await flush();
+  const plan = f.row("planned"), wait = f.row("waiting");
+  for (const r of [plan, wait]) {
+    await f.rpc.act({ ...r, op: "settle" });
+    assert.ok(f.row(r.id).settled);
+  }
+  for (const lastSaid of ["New chat reply", "API error: unavailable", undefined]) {
+    Object.assign(f.chats[0], { lastSaid, lastActivityAt: 42 });
+    await f.refresh();
+    for (const r of [plan, wait]) {
+      const next = f.row(r.id);
+      assert.equal(next.turn, r.turn);
+      assert.equal(next.ask, r === plan ? "Publish draft" : "Review pending");
+      assert.equal(next.reply, undefined);
+      assert.equal(next.bucket, "idle");
+      assert.ok(next.settled && !next.reactivated);
+    }
+    if (lastSaid?.startsWith("API")) assert.equal(f.row("home").bucket, "interrupted");
+  }
+  await f.rpc.act({ ...plan, op: "open", expectedChatId: "home" });
+  assert.deepEqual(f.calls.at(-1).args, ["bot", "chats", "open", "home", "--bot=A", "--focus"]);
+  items[0].lastEventId = "e2";
+  await f.refresh();
+  assert.ok(f.row("planned").reactivated && !f.row("planned").settled);
+  assert.ok(f.row("waiting").settled);
+  await assert.rejects(f.rpc.act({ ...plan, op: "settle" }), /更新/);
+  assert.ok(f.calls.every(({ args }) => args[1] !== "item" || args[2] === "list"));
+});
+
+test("legacy item marks rebase once on quiet rows and never mask active work or errors", async (t) => {
+  const items = ["planned", "working", "needs_you", "waiting"].map((status) => ({
+    uid: status, status, version: 1, chat: { id: "home" },
+  }));
+  items[3].links = [{ kind: "dispatch", ref: "run", state: "failed" }];
+  // Previous turns included the last chat message and omitted item timestamps.
+  const settledTurn = createHash("sha256")
+    .update(JSON.stringify([null, "Earlier reply", null, null, 1, null]))
+    .digest("hex").slice(0, 20);
+  const legacy = items.map(({ uid }) => [
+    JSON.stringify(["local", "A", "item", uid]),
+    { bucket: "idle", settledTurn, pinnedAt: 42 },
+  ]);
+  const db = new Map([["inbox.v2", { version: 2, marks: [], triage: legacy }]]);
+  const f = itemHub(t, items, db);
+  await flush();
+  const plan = f.row("planned");
+  assert.ok(plan.pinned && plan.settled && !plan.reactivated);
+  for (const [id, bucket] of [["working", "working"], ["needs_you", "needs_you"], ["waiting", "interrupted"]]) {
+    assert.equal(f.row(id).bucket, bucket);
+    assert.ok(f.row(id).pinned && !f.row(id).settled);
+  }
+  const saved = await loadInbox(f.api.storage);
+  assert.equal(saved.triage.get(plan.key).settledTurn, plan.turn);
+  assert.notEqual(plan.turn, settledTurn);
+  assert.equal(f.writes.length, 1);
+  await f.refresh();
+  assert.equal(f.writes.length, 1);
+  f.worker.dispose();
+  items[0].version++;
+  f.launch();
+  await flush();
+  assert.ok(f.row("planned").reactivated && !f.row("planned").settled);
+});
+
+test("linked worker retries wake only their own item and preserve restart and action guards", async (t) => {
+  const link = { kind: "dispatch", ref: "first", state: "failed", settledAt: 1 };
+  const item = { uid: "job", status: "planned", links: [link] };
+  const f = itemHub(t, [item]);
+  await flush();
+  assert.equal(f.row("job").bucket, "interrupted");
+  await f.rpc.act({ ...f.row("job"), op: "settle" });
+  f.worker.dispose();
+  f.launch();
+  await flush();
+  assert.ok(f.row("job").settled);
+  assert.equal(f.row("job").bucket, "idle");
+  const retry = { kind: "dispatch", ref: "next", state: "working", startedAt: 2 };
+  item.links.push(retry);
+  await f.refresh();
+  assert.equal(f.row("job").bucket, "working");
+  assert.ok(!f.row("job").settled);
+  await assert.rejects(f.rpc.act({ ...f.row("job"), op: "done" }), /正在工作/);
+  retry.state = "needs_you";
+  await f.refresh();
+  assert.equal(f.row("job").bucket, "needs_you");
+  assert.equal(f.notices().length, 1);
+  await assert.rejects(f.rpc.act({ ...f.row("job"), op: "settle" }), /正在工作/);
+  Object.assign(retry, { state: "completed", settledAt: 3 });
+  await f.refresh();
+  assert.equal(f.row("job").bucket, "idle");
+  await f.rpc.act({ ...f.row("job"), op: "settle" });
+  item.links.reverse();
+  await f.refresh();
+  assert.ok(f.row("job").settled);
+});
+
 test("F2 envId scopes cache, stale polls, triage, item lookup and navigation across a same-name rebind", async (t) => {
   const slow = Promise.withResolvers();
   let block = false;
@@ -349,7 +468,8 @@ test("F2 envId scopes cache, stale polls, triage, item lookup and navigation acr
   assert.equal(f.row("chat1", "node-a").pinned, false);
   const item = f.row("i", "node-a");
   assert.match(item.title, /new/);
-  assert.equal(item.reply, "OK");
+  assert.equal(item.reply, undefined);
+  assert.equal(f.row("chat1", "node-a").reply, "OK");
   assert.equal(item.chatId, "chat1");
   assert.equal(item.envId, "new");
   await assert.rejects(f.rpc.act({ ...old, op: "open" }), /变化/);
@@ -812,22 +932,24 @@ test("the agent list, pane and worker alias the same terminal exactly once", () 
   assert.ok(rows[0].related);
 });
 
-test("A14 both ID formats restore the linked preview, including a live-only reply", () => {
+test("A14 both ID formats retain the target but only the chat shows its live reply", () => {
   for (const id of ["x", "chat:orca_session_id:x"]) {
     const rows = assemble(
       "local",
       { worktrees: [] },
-      [{ orcaSessionId: "x", lastAssistantMessage: "最新" }],
+      [{ orcaSessionId: "x", lastAssistantMessage: "Chat update" }],
       [
         {
           name: "A",
           chats: [{ id: "x" }],
-          items: [{ number: 1, status: "needs-you", chat: { id } }],
+          items: [{ number: 1, status: "needs-you", chat: { id }, question: "Approve?" }],
         },
       ],
     );
     assert.equal(rows[1].chatId, "x");
-    assert.equal(rows[1].reply, "最新");
+    assert.equal(rows[0].reply, "Chat update");
+    assert.equal(rows[1].reply, undefined);
+    assert.equal(rows[1].ask, "Approve?");
   }
 });
 

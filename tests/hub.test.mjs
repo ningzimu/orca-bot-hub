@@ -171,7 +171,7 @@ test("open owner items survive closed tabs, active workers deduplicated", () => 
   assert.equal(rows[0].ask, "确认？");
   assert.deepEqual(
     rows.map((x) => transition(x).bucket),
-    ["needs_you", "needs_you", "working", "working"],
+    ["needs_you", "needs_you", "idle", "working"],
   );
 });
 test("local/remote alerts, cooldown and exact retry address", () => {
@@ -1177,6 +1177,50 @@ test("each refresh posts a complete snapshot, retaining the previous board while
   assert.deepEqual(status, ["statusBar.update"]);
 });
 
+test("only item progress and explicitly linked dispatches wake a dismissed item", () => {
+  const item = (patch = {}) => {
+    const [r] = assemble("local", { worktrees: [] }, [], [{
+      name: "Atlas", chats: [], items: [{
+        uid: "plan", status: "planned", title: "Publish", version: 1,
+        lastEventId: "e1", description: "Review draft", doneMeans: "Release notes",
+        ...patch,
+      }],
+    }]);
+    const { turn, bucket } = transition(r);
+    return { ...r, turn, bucket };
+  };
+  const initial = item();
+  const mark = triageState(initial, {}, 1, { op: "settle" });
+  assert.ok(mark.settledTurn);
+  const dispatch = (state) => ({ links: [{ kind: "dispatch", ref: "run", state, title: "Check" }] });
+  for (const patch of [
+    { updatedAt: 99, lastActivityAt: 99 },
+    { chat: { id: "other", title: "New name" } },
+    { links: [{ kind: "url", state: "failed" }] },
+  ])
+    assert.equal(item(patch).turn, initial.turn);
+  for (const [patch, bucket, ask] of [
+    [{ version: 2 }, "idle"],
+    [{ lastEventId: "e2" }, "idle"],
+    [{ title: "Publish update" }, "idle"],
+    [{ doneMeans: "Include changelog" }, "idle"],
+    [{ description: "API error: example" }, "idle", "API error: example"],
+    [{ question: { text: "Which draft?" } }, "idle", "Which draft?"],
+    [{ status: "waiting", wait: { text: "Pending review" } }, "idle", "Pending review"],
+    [{ status: "in_progress" }, "working"],
+    [{ status: "needs_you", question: "Ship?" }, "needs_you", "Ship?"],
+    [dispatch("working"), "working", "Check"],
+    [dispatch("needs_you"), "needs_you", "Check"],
+    [dispatch("failed"), "interrupted", "Check"],
+  ]) {
+    const r = item(patch);
+    assert.equal(r.bucket, bucket);
+    assert.equal(r.ask, ask ?? "Review draft");
+    assert.notEqual(r.turn, initial.turn);
+    assert.deepEqual(triageState(r, mark, 2), { activeTurn: r.turn });
+  }
+});
+
 test("P1-04 real item statuses, legacy aliases and terminal markers take precedence over assignment", () => {
   for (const kind of ["owner", "bot", undefined]) {
     const statuses = [
@@ -1224,14 +1268,14 @@ test("P1-04 real item statuses, legacy aliases and terminal markers take precede
       rows.map((r) => transition(r).bucket),
       kind === "owner"
         ? Array(6).fill("needs_you")
-        : ["idle", "working", "working", "needs_you", "working", "needs_you"],
+        : ["idle", "working", "idle", "needs_you", "working", "needs_you"],
     );
     assert.ok(rows[0].planned);
     assert.notEqual(rows[0].state, "working");
     const summary = sessionSummary(
       rows.map((r) => ({ ...r, bucket: transition(r).bucket })),
     );
-    assert.equal(summary.counts.working, kind === "owner" ? 0 : 3);
+    assert.equal(summary.counts.working, kind === "owner" ? 0 : 2);
     assert.ok([...summary.rows, ...summary.inboxIdle].some((r) => r.planned));
   }
 });

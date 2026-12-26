@@ -62,7 +62,9 @@ All three views share one top bar with a machine filter, a scope switch (`All` /
 
 - **Decisions first, noise at the bottom**: Pinned threads stay on top, followed by items waiting on your input, interruptions, and new replies. When nothing needs you, Inbox settles into `Inbox Zero`.
 - **Bottom-docked shelves**: `Working`, `Snoozed`, and `Done` stay neatly tucked at the bottom (`Done` collapses to a single summary line). When you search or filter and only bottom items match, they lift straight to the top—and clicking the `Working` counter in the top bar reveals every active run, including pinned and snoozed ones.
-- **Triage that respects live work**: `Working` and `Needs you` rows hide `Mark done`, and `Needs you` rows also hide `Snooze`, so live tasks and waiting decisions are never dismissed by mistake. `Pin` is always available, and snoozing any other thread (`In 30m`, `In 1h`, `In 3h`, or `Tomorrow 9:00`) moves it to `Snoozed` in Inbox: finished threads stay tucked away until the reminder is due, while active `Working` runs continue to show as `Working` across the header, status bar, **Sessions**, **Courtyard**, and side-chat protections (normal completion stays quiet until the deadline, and a new `Needs you` or error wakes the thread early). Marking a finished thread `Done` only clears it from your local inbox without closing official Orca items, and brings it back when a new reply arrives.
+- **Keep Orca items open** while clearing your inbox. Choose `Dismiss locally` on a `Planned` or `Waiting` item to move it to `Done` in Bot Hub. It returns when someone edits it, adds a comment or starts a linked worker. Chat replies only affect the chat. Click the item to open that chat, or choose `Restore to Inbox` to bring the item back.
+- **Pin any row**, including `Working` and `Needs you` rows, which cannot be dismissed. For finished chats, `Mark done` clears the current reply until a new one arrives.
+- **Snooze a thread** for 30 minutes, 1 hour, 3 hours or until 9:00 tomorrow. All rows except `Needs you` can move to `Snoozed`. Active runs still count as `Working` in the header, status bar, **Sessions**, **Courtyard** and side-chat protections. Normal completion stays quiet until the reminder. A new `Needs you` or error wakes the thread early.
 - **No accidental clicks**: If a background update shifts rows just as you move to click, moved rows pause briefly so you do not open the wrong conversation.
 
 ### 2. Sessions
@@ -156,7 +158,7 @@ orca plugin uninstall ningzimu.bot-hub
 | Where | Action | Result |
 | --- | --- | --- |
 | Any Inbox or Sessions row | **Click** | Jump straight to that chat or terminal |
-| Any Inbox or Sessions row | **Right-click** | Pin, Mark done *(when not working or waiting on you)*, Snooze (`30m` / `1h` / `3h` / `Tomorrow 9:00`, *except `Needs you`*), Resume if interrupted, Copy ID / latest reply / path / branch, or Close side chat |
+| Any Inbox or Sessions row | **Right-click** | Pin, Mark done (chat) or Dismiss locally (item) *(unless Working or Needs you)*, Snooze (`30m` / `1h` / `3h` / `Tomorrow 9:00`, *except `Needs you`*), Resume if interrupted, Copy ID / latest reply / path / branch, or Close side chat |
 | Sessions bot header | **Right-click** | Sweep side chats older than **3 days** or **7 days** |
 | Focused Inbox row | `Enter` / `Space` | Open the selected session |
 | Context menu | `↑` / `↓`, `Enter` | Navigate and trigger menu items |

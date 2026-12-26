@@ -25,7 +25,7 @@ export function normalizeFilters(value) {
   };
 }
 
-export function deviceOf(key) {
+function rowKey(key) {
   if (typeof key !== "string") return;
   try {
     const k = JSON.parse(key);
@@ -37,8 +37,12 @@ export function deviceOf(key) {
       ["item", "chat"].includes(k[2]) &&
       (validName(k[3]) || Number.isSafeInteger(k[3]))
     )
-      return k[0];
+      return k;
   } catch {}
+}
+
+export function deviceOf(key) {
+  return rowKey(key)?.[0];
 }
 
 function normalize(entries, marks) {
@@ -47,16 +51,20 @@ function normalize(entries, marks) {
   for (const pair of entries) {
     if (!Array.isArray(pair) || pair.length !== 2) continue;
     const [key, value] = pair;
+    const id = rowKey(key);
     if (
-      !deviceOf(key) ||
+      !id ||
       !value ||
       typeof value !== "object" ||
       Array.isArray(value)
     )
       continue;
+    const validTurn = (turn) =>
+      fingerprint(turn) ||
+      (id[2] === "item" && typeof turn === "string" && /^item:[a-f0-9]{20}$/.test(turn));
     const out = {};
     if (marks) {
-      if (!fingerprint(value.turn) || !fingerprint(value.reply)) continue;
+      if (!validTurn(value.turn) || !fingerprint(value.reply)) continue;
       if (value.dismissed === true) {
         out.dismissed = true;
         out.bucket = "idle";
@@ -70,11 +78,11 @@ function normalize(entries, marks) {
       if (typeof value.failed === "boolean") out.failed = value.failed;
     } else {
       if (validTime(value.pinnedAt)) out.pinnedAt = value.pinnedAt;
-      if (fingerprint(value.activeTurn)) out.activeTurn = value.activeTurn;
-      if (validTime(value.snoozedUntil) && fingerprint(value.snoozedTurn)) {
+      if (validTurn(value.activeTurn)) out.activeTurn = value.activeTurn;
+      if (validTime(value.snoozedUntil) && validTurn(value.snoozedTurn)) {
         out.snoozedUntil = value.snoozedUntil;
         out.snoozedTurn = value.snoozedTurn;
-      } else if (fingerprint(value.settledTurn)) {
+      } else if (validTurn(value.settledTurn)) {
         out.settledTurn = value.settledTurn;
         if (value.dismissedHere === true) out.dismissedHere = true;
       }
