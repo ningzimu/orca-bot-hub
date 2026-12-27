@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Projects use their Orca names, badge colors and local icons. External images fall back to a badge. Shortened courtyard names scroll on hover or keyboard focus unless reduced motion is enabled.
 
 ### Fixed
+- Pending requests survive incomplete refreshes and settings changes. Read and dismissed replies stay that way across restarts. Resume stays unavailable when chat ownership is unclear.
 - Switching machines or choosing Bots or Projects preserves Inbox Zero and the bottom shelves, with counts for the selected scope.
 - Ready shows each available worktree once and excludes sleeping worktrees, completed worktrees and past delegated runs. The Idle filter and Sessions still show them.
 - Legacy item marks are ignored without resetting chat pins, snoozes or completed turns. Plugin permissions are unchanged.

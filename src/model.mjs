@@ -200,6 +200,11 @@ export function requestsInput(item) {
     (item.status == null && item.assignee?.kind === "owner");
 }
 
+export function ownerConflict(bot, item) {
+  const owner = item.owner?.botId;
+  return bot.id != null && owner != null && owner !== bot.id;
+}
+
 function inputSummary(items) {
   const time = (i) => i.updatedAt || i.lastActivityAt || i.createdAt || 0;
   const latest = items.reduce((a, b) => time(b) > time(a) ? b : a);
@@ -221,15 +226,21 @@ function inputSummary(items) {
 // Called once per bot on one host. Never infer an execution link from a
 // shared workspace, chat title or bot name.
 function attachSignals(bot, chats, dispatches, linked, alerts, itemOwners) {
-  const home = [...chats.values()].find((r) => r.home);
-  const requests = new Map();
+  const home = [...chats.values()].find((r) => r.ownerHome);
+  const requests = new Map(), conflicts = [...(bot.conflicts || [])];
   for (const i of bot.items) {
+    if (ownerConflict(bot, i)) {
+      if (requestsInput(i)) conflicts.push(i);
+      continue;
+    }
+    // Closed items still prove Bot attribution. They never supply a
+    // display label, state signal or retry authorization.
+    const chatId = sessionId(i.chat?.id ?? i.chatId);
+    if (chatId) itemOwners.set(chatId, bot.name);
     if (i.closedAt != null) continue;
     const status = requestsInput(i) ? "needs_you" :
       i.status === "working" ? "in_progress" : i.status;
     if (!["needs_you", "in_progress", "waiting", "planned"].includes(status)) continue;
-    const chatId = sessionId(i.chat?.id ?? i.chatId);
-    if (chatId) itemOwners.set(chatId, bot.name);
     const row = chats.get(chatId) ?? home;
     // These are labels for the Sessions tree only. They never acquire a
     // session key, triage record, notification or navigation target of their own.
@@ -248,7 +259,7 @@ function attachSignals(bot, chats, dispatches, linked, alerts, itemOwners) {
     if (!row || status !== "in_progress") continue;
     for (const link of Array.isArray(i.links) ? i.links : []) {
       if (link?.kind !== "dispatch" || link.settledAt != null) continue;
-      const worker = dispatches.get(link.ref);
+      const worker = dispatches.get(link.latest ?? link.ref);
       if (worker ? !liveWorker(worker) :
           !["working", "running", "in_progress"].includes(link.state)) continue;
       if (worker) linked.add(worker);
@@ -257,6 +268,7 @@ function attachSignals(bot, chats, dispatches, linked, alerts, itemOwners) {
         row.executing = { since };
     }
   }
+  if (conflicts.length) alerts.push({ name: bot.name, conflict: true, input: { count: conflicts.length, text: "" } });
   for (const [row, items] of requests) {
     const input = inputSummary(items);
     if (row) row.input = input;
@@ -391,7 +403,7 @@ export function assemble(
       a.kind === "chat" &&
       !a.w &&
       !projectWorktrees.has(worktreeKey(a.worktreeId));
-    const title = c.home
+    const title = c.ownerHome
       ? ""
       : c.title ||
         a.conversationName ||
@@ -423,14 +435,15 @@ export function assemble(
         : names.get(parent) ||
           parent ||
           source?.name ||
-          (!isBot && w.bot) ||
+          (!isBot && project.bot) ||
           null);
     const row = add({
       id,
       name,
       title,
       isBot,
-      home: c.homeOf != null ? true : c.home,
+      home: c.homeOf != null || c.ownerHome ? true : c.home,
+      ...(isBot && { ownerHome: !!c.ownerHome, inferred: !c.id }),
       ...(isBot && { lastActivityAt: c.lastActivityAt ?? null }),
       shortId,
       delegatedFrom,
@@ -451,7 +464,8 @@ export function assemble(
       project: project.repo || a.repo || project.displayName || a.workspace,
       projectId: project.repoId || a.repoId,
       ...(!isBot && w.identity?.key && w.worktreeId && { workspaceKey: w.worktreeId }),
-      ...(!isBot && (project.status === "inactive" || project.workspaceStatus === "completed") &&
+      ...(!isBot && (!project.status || !project.workspaceStatus ||
+        project.status === "inactive" || project.workspaceStatus === "completed") &&
         { resting: true }),
       worktree:
         project.workspaceKind === "git" && !project.isMainWorktree && !mainPaths.has(worktreeKey(project.path))
@@ -483,6 +497,12 @@ export function assemble(
   for (const b of bots) {
     const chats = new Map();
     const open = b.chats.filter((c) => !c.closed && c.closedAt == null);
+    // A member Home is protected from closing, but never owns orphan
+    // requests. Older rosters may only identify Home by a boolean.
+    const owners = open.filter(c => c.homeOf === "owner" || (c.homeOf == null && c.ownerHome));
+    const legacy = open.filter(c => c.home === true && c.homeOf == null && c.ownerHome == null);
+    const owner = owners.length === 1 ? owners[0] :
+      !owners.length && legacy.length === 1 ? legacy[0] : null;
     const titles = new Set(),
       duplicates = new Set();
     for (const c of open) {
@@ -495,7 +515,7 @@ export function assemble(
       chats.set(id, chat(
         id,
         b.name,
-        c,
+        { ...c, ownerHome: c === owner },
         true,
         ambiguous ? id.slice(0, 8) : undefined,
         b.chatsFailed,

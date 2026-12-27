@@ -413,6 +413,8 @@
         text-overflow: ellipsis;
         white-space: nowrap;
       }
+      .tag span[data-scrolling] { text-overflow: clip; }
+      .tag span[data-scrolling] bdi { display: inline-block; }
       .figure:hover .tag, .figure:focus-visible .tag {
         outline: 1px solid var(--text);
       }
@@ -1029,7 +1031,9 @@
       .chev { width: 12px; color: var(--muted); flex: none; transition: transform .12s; }
       [aria-expanded="true"] .chev { transform: rotate(90deg); }
       .tree-label { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; min-width: 0; }
-      .tree .bot-link { gap: 8px; font-weight: 550; }
+      .tree { --bot-pad: 5px; }
+      .tree section > .repo { padding-inline-start: calc(6px + var(--bot-pad)); }
+      .tree .bot-link { padding-inline: var(--bot-pad); gap: 8px; font-weight: 550; }
       .tree .t-ava { width: 20px; height: 20px; border-radius: 6px; object-fit: contain; }
       .tree .hint { color: var(--muted); font-size: 10.5px; font-weight: 400; white-space: nowrap; }
       .tree .branch {
@@ -1049,13 +1053,16 @@
       .tree .leaf .hint { margin-left: auto; flex: none; width: auto; max-width: 64px; text-align: right; overflow: hidden; text-overflow: ellipsis; }
       .tree .leaf.working .hint { max-width: 96px; }
       .tree .chat-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
-      .tree .item-count, .tree .item-link {
+      .tree .chat-line + .branch { margin-left: 7.5px; }
+      .tree .branch .item-count, .tree .branch .item-link {
         color: var(--muted); gap: 4px; white-space: nowrap; font-size: 11px;
       }
-      .tree .item-count { background: var(--wash); padding-inline: 4px; }
+      .tree .branch .item-count {
+        min-height: 21px; margin-top: 2px; background: var(--wash); padding-inline: 4px;
+      }
       .tree .item-link { width: 100%; }
-      .tree .item-link .tree-label { color: var(--fg); }
-      .tree .item-num { max-width: 28%; overflow: hidden; text-overflow: ellipsis; }
+      .tree .item-link .tree-label { color: var(--fg); flex: 1; }
+      .tree .item-num { flex: none; }
       .tree .item-status {
         margin-left: auto; flex: none; font-size: 10.5px; border-radius: 4px;
         padding: 1px 4px; background: color-mix(in srgb, var(--tone) 13%, transparent);
@@ -1109,7 +1116,8 @@
         #scope { gap: 2px; }
         #scope input { min-width: 70px; padding-inline: 4px; font-size: 11px; }
         #scope button { padding: 3px; font-size: 10.5px; flex: none; }
-        .tree .bot-link { gap: 4px; padding-inline: 2px; }
+        .tree { --bot-pad: 2px; }
+        .tree .bot-link { gap: 4px; }
         .bot-link .hint { display: none; }
         .bot-link .tree-label { min-width: 52px; }
         .bot-link .marks { gap: 3px; flex: 0 1 auto; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
@@ -1368,7 +1376,8 @@
         ["database", "M3 6a9 4 0 1 0 18 0 9 4 0 1 0-18 0v12c0 5 18 5 18 0V6 M3 12c0 5 18 5 18 0"],
         ["star", "m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z"],
       ]);
-      const projectName = r => r.project || r.name || r.worktree || r.title || ui.project;
+      const projectName = r => [r.project, r.name, r.worktree, r.title]
+        .find(value => typeof value === "string" && value.trim())?.trim() || ui.project;
       function projectBadge(r, garden) {
         const {color, symbol, emoji, hash} = r.projectIcon || {};
         const name = projectName(r);
@@ -1376,7 +1385,8 @@
         const bg = typeof color === "string" && /^#[a-f0-9]{6}$/i.test(color) ? color :
           palette[Array.from(name).reduce((n, c) => (n * 31 + c.codePointAt(0)) % palette.length, 0)];
         const [red, green, blue] = bg.slice(1).match(/../g).map(c => parseInt(c, 16));
-        const fg = red * .299 + green * .587 + blue * .114 > 146 ? "#141923" : "#fff";
+        const brightness = red * .299 + green * .587 + blue * .114;
+        const fg = brightness > 146 ? "#141923" : "#fff";
         const path = projectShapes.get(symbol);
         const glyph = emoji ? `<span class="glyph">${esc(emoji)}</span>` : path
           ? `<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"><path d="${path}"/></svg>`
@@ -1391,7 +1401,7 @@
             ) && cachePortrait(hash, res)) render();
           }).catch(() => {}).finally(() => avatarLoading.delete(hash));
         }
-        return `<span aria-hidden="true" class="portrait project-badge ${garden ? "" : "t-ava"}" style="background-color:${bg};color:${fg}">${src
+        return `<span aria-hidden="true" class="portrait project-badge ${brightness < 76 ? "edge " : ""}${garden ? "" : "t-ava"}" style="background-color:${bg};color:${fg}">${src
           ? `<img class="bitmap" alt="" data-fallback="./assets/terminal.svg" src="${esc(src)}">` : glyph}</span>`;
       }
       function portrait(r, garden = false) {
@@ -1409,7 +1419,8 @@
         return `<span aria-hidden="true" class="portrait ${garden ? "" : "t-ava"}${info.dark && !rim ? " edge" : ""}" style="background-color:${info.color}">${rim}${face}${outfit}</span>`;
       }
       const chatLabel = (r) => r.shortId ? r.shortId + " · " + r.title : r.title;
-      const titleOf = (r) => (r.home ? ui.home : chatLabel(r));
+      const ownerHome = r => r.ownerHome ?? r.home;
+      const titleOf = (r) => (ownerHome(r) ? ui.home : chatLabel(r));
       function requestSummary(r) {
         if (!r.input) return "";
         const count = r.input.count > 1 ? format(ui.multipleInputs, {n:r.input.count}) : "";
@@ -1425,39 +1436,77 @@
         return `<div class="pawn ${r.bucket}${name.length > 6 ? " long" : ""}" data-pawn="${index}" data-key="${esc(r.key)}">
 <button class="figure" data-index="${index}" title="${title}" aria-label="${title}">
 ${portrait(r, true)}
-<span class="tag">${r.offline ? `<i title="${ui.cached}"></i>` : ""}<span>${esc(name)}</span></span>
+<span class="tag">${r.offline ? `<i title="${ui.cached}"></i>` : ""}<span><bdi>${esc(name)}</bdi></span></span>
 ${r.bucket === "working" ? "<small>" + esc(titleOf(r)) + "</small>" : ""}</button>
 ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${ui.clear}" title="${ui.clear}" data-action="clear" data-index="` + index + '">✓</button>' : ""}</div>`;
       }
-      // One nameplate at a time. Animation effects leave no inline styles
-      // behind and survive keyed updates that preserve the focused button.
+      // Native ellipsis while idle. Only the overflowing text moves, never
+      // the button, and a regular snapshot does not reset its progress.
       const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-      let moving;
-      function stopName() {
-        moving?.animation.cancel();
+      let moving, nameTarget;
+      function stopName(smooth = false) {
+        const current = moving;
+        if (!current) return;
+        const { text, label, animation } = current;
+        if (smooth && !reducedMotion?.matches && text.isConnected) {
+          if (current.returning) return;
+          const transform = getComputedStyle(text).transform;
+          animation.cancel();
+          current.returning = true;
+          current.animation = text.animate([{transform}, {transform:"translateX(0px)"}],
+            {duration:180, easing:"ease-out"});
+          current.animation.onfinish = () => {
+            if (moving === current) stopName();
+          };
+          return;
+        }
         moving = null;
+        animation.cancel();
+        delete label.dataset.scrolling;
       }
-      function revealName(button) {
-        const label = button.querySelector(".tag span");
-        if (moving?.label === label) return;
+      function measureName() {
+        if (!nameTarget?.isConnected) {
+          nameTarget = null;
+          if (!moving?.returning || !moving.text.isConnected) stopName();
+          return;
+        }
+        const label = nameTarget.querySelector(".tag span");
+        const text = label?.firstElementChild;
+        if (!text || reducedMotion?.matches) return stopName();
+        const width = label.getBoundingClientRect().width;
+        const inner = text.getBoundingClientRect().width;
+        if (inner <= width || width <= 0) return stopName();
+        const value = text.textContent;
+        if (moving?.text === text && !moving.returning && moving.value === value &&
+            moving.width === width && moving.inner === inner) {
+          label.dataset.scrolling = "";
+          return;
+        }
         stopName();
-        if (!label || reducedMotion?.matches) return;
-        const overflow = label.scrollWidth - label.clientWidth;
-        if (overflow <= 0) return;
-        const animation = label.animate([
-          {textIndent:"0px", textOverflow:"clip"},
-          {textIndent:-overflow + "px", textOverflow:"clip"},
-        ], {delay:400, duration:Math.max(1200, overflow * 36), easing:"ease-in-out",
-            iterations:Infinity, direction:"alternate"});
-        moving = {button, label, animation};
+        label.dataset.scrolling = "";
+        const overflow = Math.ceil(inner - width) + 2;
+        const animation = text.animate([
+          {transform:"translateX(0px)", offset:0},
+          {transform:"translateX(0px)", offset:.12, easing:"ease-in-out"},
+          {transform:`translateX(-${overflow}px)`, offset:.85},
+          {transform:`translateX(-${overflow}px)`, offset:1},
+        ], {duration:Math.max(1700, overflow * 45), iterations:Infinity, direction:"alternate"});
+        moving = { text, label, animation, value, width, inner };
       }
-      reducedMotion?.addEventListener?.("change", stopName);
+      reducedMotion?.addEventListener?.("change", measureName);
+      document.fonts?.ready.then(measureName);
       for (const type of ["pointerover", "focusin", "pointerout", "focusout"])
         document.addEventListener?.(type, e => {
           const button = e.target.closest?.(".figure");
           if (!button || button.contains(e.relatedTarget)) return;
-          if (type === "focusin" || type === "pointerover") revealName(button);
-          else if (button === moving?.button) stopName();
+          if (type === "focusin" || type === "pointerover") {
+            nameTarget = button;
+            measureName();
+          } else if (button === nameTarget &&
+              !button.matches(type === "pointerout" ? ":focus-visible" : ":hover")) {
+            nameTarget = null;
+            stopName(true);
+          }
         });
       const zonePage = new Map();
       function garden(width) {
@@ -1679,8 +1728,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         const runtime = r => r.bucket === "working" && r.started && !r.statusUnknown ? " " + elapsed(r) : "";
         function disclosure(parts, defaultOpen, expandMatches = true) {
           const key = JSON.stringify([filtering, ...parts]);
-          if (!treeExpansion.has(key)) treeExpansion.set(key, (filtering && expandMatches) || defaultOpen);
-          const open = treeExpansion.get(key);
+          const open = treeExpansion.get(key) ?? ((filtering && expandMatches) || defaultOpen);
           return { open, attrs: `data-branch="${esc(key)}" aria-expanded="${open}"` };
         }
         function link(r, css, content) {
@@ -1720,7 +1768,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           }).join(""));
         }
         function botRow(h, name, list) {
-          const home = list.find(r => r.home);
+          const home = list.find(ownerHome);
           // Give Home its own second level when it has a list to disclose.
           const inlineHome = home && !home.openItems?.length;
           const children = list.filter(r => r !== home);
@@ -1739,8 +1787,10 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
             (open ? branch(children.map(chatNode).join("")) : "");
         }
         function projectRow(h, id, list) {
+          // Keep awake worktrees open across runtime changes. Show active
+          // sessions and attribution warnings even when ps is incomplete.
           const { open, attrs } = disclosure([device(h), "project", id],
-            list.some(r => !["idle", "viewed"].includes(r.bucket)));
+            list.some(r => !r.resting || r.ownershipUnknown || !["idle", "viewed"].includes(r.bucket)));
           const title = projectName(list[0]);
           const header = `<button class="repo" ${attrs} title="${esc(title)}">${chevron}${portrait(list[0])}${caption(title)}${marks(list)}</button>`;
           if (!open) return header;
@@ -1843,7 +1893,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
             canSnooze(r) ? action("later", "⏰", ui.snooze) : "";
           const finish = done ? action("unsettle", "↩", ui.unsettle) :
             canSettle(r) ? action("settle", "✓", ui.settle) : "";
-          const title = [bot ? r.name : projectName(r), !bot && r.worktree, r.home ? ui.mainChat : chatLabel(r)]
+          const title = [bot ? r.name : projectName(r), !bot && r.worktree, ownerHome(r) ? ui.mainChat : chatLabel(r)]
             .filter((v, idx, a) => v && a.indexOf(v) === idx)
             .join(" · ");
           const iconHtml = portrait(r);
@@ -1888,7 +1938,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           const list = key === "working" ? group.filter(r => !r.pinned) : group;
           if (!list.length) return "";
           const closed = inboxFolds().has(key);
-          const max = key === "settled" && !$("#find").value ? limit : list.length;
+          const max = key === "settled" && !$("#find").value.trim() ? limit : list.length;
           const atTop = group.length - list.length;
           const body = closed ? "" : list.slice(0, max).map(r => line(r, key)).join("") +
             (list.length > max ? `<button id="more">${ui.more}</button>` : "");
@@ -2126,7 +2176,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           .catch(() => toast(ui.filterSaveFailed))
           .finally(() => savingFilters--);
       }
-      const incomplete = () => data.incomplete || data.hosts.some(h => h.online === false || h.partial);
+      const incomplete = () => data.incomplete || data.unassignedInput || data.hosts.some(h => h.online === false || h.partial);
       function cliHelp() {
         return `<section class="cli-help">
           <h1>${esc(ui.cliMissing)}</h1>
@@ -2195,7 +2245,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           const bots = matches.some(r => r.isBot);
           const occupied = new Set();
           baseRows = baseRows.filter(r => {
-            if (r.isBot) return !!search || r.bucket !== "idle" || (r.home && !r.rootOnly);
+            if (r.isBot) return !!search || r.bucket !== "idle" || (ownerHome(r) && !r.rootOnly);
             const key = JSON.stringify([device(r), r.workspaceKey || r.workspaceId ||
               [r.projectId || projectName(r), r.worktree || r.branch]]);
             if (r.bucket === "idle" && ((bots && !search) || r.resting || r.related || r.delegatedFrom ||
@@ -2262,7 +2312,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         }
         looks.length = 0;
         paint((data.warning ? "<small>" + esc(data.warning) + "</small>" : "") + content());
-        if (moving && !moving.label.isConnected) stopName();
+        measureName();
         paintOutfits();
         if (highlighted) highlight(highlighted);
         if (before) guard(before, offsets(), Date.now());
@@ -2295,10 +2345,11 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           const host = hostById.get(id);
           if (!host) return;
           const bot = { env: host.env, envId: host.envId, name, offline: !host.online };
-          const home = botRows(bot).find(r => r.home);
+          const home = botRows(bot).find(ownerHome);
           return openCtx(home || bot, e.clientX, e.clientY, true, e.target.closest("button"));
         }
-        const rowEl = e.target.closest?.("[data-key]");
+        const rowEl = e.target.closest?.("[data-key]") ||
+          e.target.closest?.(".chat-line")?.querySelector("[data-key]");
         if (!rowEl) return;
         const r = rowByKey.get(rowEl.dataset.key);
         if (!r) return;

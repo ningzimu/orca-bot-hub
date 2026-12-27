@@ -1,3 +1,4 @@
+import { crc32 } from "node:zlib";
 import { execFile } from "node:child_process";
 import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -42,39 +43,135 @@ function inline(bytes) {
   return { url: "data:" + type + ";base64," + bytes.toString("base64") };
 }
 
-// One queue for local and paired uploads. Wait for a slot before reading
-// local files, so a cold start doesn't hold every full-size image in memory.
+const validSize = (width, height) =>
+  width > 0 && height > 0 && width * height <= 4_000_000;
+
+// Without a native decoder, validate the image container before handing
+// bytes to the panel. A file signature alone does not establish dimensions.
+function validPng(b) {
+  if (b.length < 57 || b.readUInt32BE(8) !== 13 || b.toString("ascii", 12, 16) !== "IHDR" ||
+      !validSize(b.readUInt32BE(16), b.readUInt32BE(20))) return false;
+  let data = false;
+  for (let i = 8; i + 12 <= b.length;) {
+    const length = b.readUInt32BE(i), end = i + 8 + length;
+    if (end + 4 > b.length || crc32(b.subarray(i + 4, end)) !== b.readUInt32BE(end)) return false;
+    const type = b.toString("ascii", i + 4, i + 8);
+    if (type === "IHDR" && i !== 8) return false;
+    if (type === "IDAT" && length) data = true;
+    if (type === "IEND") return data && !length && end + 4 === b.length;
+    i = end + 4;
+  }
+  return false;
+}
+
+function validJpeg(b) {
+  if (b.readUInt16BE(b.length - 2) !== 0xffd9) return false;
+  let frame = false;
+  for (let i = 2; i + 4 <= b.length;) {
+    if (b[i++] !== 0xff) return false;
+    while (b[i] === 0xff) i++;
+    if (i + 3 > b.length) return false;
+    const marker = b[i++], length = b.readUInt16BE(i);
+    if (length < 2 || i + length > b.length - 2) return false;
+    if (marker === 0xda)
+      return frame && length >= 8 && i + length < b.length - 2;
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+      if (frame || length < 11 || length !== 8 + 3 * b[i + 7] ||
+          !validSize(b.readUInt16BE(i + 5), b.readUInt16BE(i + 3))) return false;
+      frame = true;
+    }
+    i += length;
+  }
+  return false;
+}
+
+function validWebp(b) {
+  if (b.readUInt32LE(4) !== b.length - 8) return false;
+  let frame = false;
+  for (let i = 12; i < b.length;) {
+    if (i + 8 > b.length) return false;
+    const type = b.toString("ascii", i, i + 4);
+    const length = b.readUInt32LE(i + 4), p = i + 8;
+    i = p + length + (length & 1);
+    if (i > b.length) return false;
+    if (type === "VP8X") {
+      if (length !== 10 || (b[p] & 2) ||
+          !validSize(b.readUIntLE(p + 4, 3) + 1, b.readUIntLE(p + 7, 3) + 1)) return false;
+    } else if (type === "VP8L") {
+      if (frame || length <= 5 || b[p] !== 0x2f) return false;
+      const size = b.readUInt32LE(p + 1);
+      frame = validSize((size & 0x3fff) + 1, ((size >>> 14) & 0x3fff) + 1);
+      if (!frame) return false;
+    } else if (type === "VP8 ") {
+      if (frame || length <= 10 || b.readUIntBE(p + 3, 3) !== 0x9d012a ||
+          !validSize(b.readUInt16LE(p + 6) & 0x3fff, b.readUInt16LE(p + 8) & 0x3fff)) return false;
+      frame = true;
+    }
+  }
+  return frame;
+}
+
+// Keep encoded data in the bounded queue. Only the two active slots may
+// allocate decoded buffers. Native codecs cannot always be interrupted, so
+// abort detaches the caller immediately but does not recycle a busy slot.
 function thumbnails({ Image = globalThis.Bun?.Image, platform = process.platform }) {
-  const waiting = [];
-  let active = 0;
+  const waiting = new Set();
+  let active = 0, queuedBytes = 0;
   async function convert(source, signal) {
     if (signal.aborted) return null;
-    const bytes = typeof source === "string" ? readFileSync(source) : source;
-    if (bytes.length > maxInput || !mime(bytes)) return null;
+    const file = typeof source === "string";
+    const bytes = file ? readFileSync(source) : Buffer.from(source.encoded, "base64");
+    const type = mime(bytes);
+    if (bytes.length > maxInput || !type ||
+        (!file && ((source.type && type !== source.type) ||
+          bytes.toString("base64") !== source.encoded))) return null;
     if (typeof Image === "function") {
       const result = await new Image(bytes, { maxPixels: 4_000_000 })
         .resize(128, 128, { fit: "inside" })
         .webp({ quality: 82 })
         .toBuffer();
-      return inline(Buffer.from(result));
+      return signal.aborted ? null : inline(Buffer.from(result));
     }
+    const valid = { "image/png": validPng, "image/jpeg": validJpeg, "image/webp": validWebp };
+    if (!valid[type](bytes)) return null;
     if (bytes.length > 120_000 && platform === "darwin") {
       try { return inline(await jpeg(bytes, signal)); } catch {}
     }
     return inline(bytes);
   }
+  function remove(job) {
+    if (waiting.delete(job)) queuedBytes -= job.size;
+  }
   function drain() {
-    while (active < 2 && waiting.length) {
-      const { source, signal, resolve } = waiting.shift();
+    while (active < 2 && waiting.size) {
+      const job = waiting.values().next().value;
+      remove(job);
       active++;
-      convert(source, signal).catch(() => null).then(resolve).finally(() => {
+      const result = convert(job.source, job.signal);
+      job.source = null;
+      result.catch(() => null).then(job.finish).finally(() => {
         active--;
         drain();
       });
     }
   }
   return (source, signal) => new Promise(resolve => {
-    waiting.push({ source, signal, resolve });
+    if (signal.aborted) return resolve(null);
+    const size = typeof source === "string" ? source.length : source.encoded.length;
+    if (waiting.size >= 32 || queuedBytes + size > 8 * 1024 * 1024)
+      return resolve(undefined);
+    const job = { source, size, signal, finish(value) {
+      signal.removeEventListener("abort", abort);
+      resolve(value);
+    } };
+    function abort() {
+      remove(job);
+      job.source = null;
+      job.finish(null);
+    }
+    signal.addEventListener("abort", abort, { once: true });
+    waiting.add(job);
+    queuedBytes += size;
     drain();
   });
 }
@@ -106,9 +203,7 @@ export function createProjectCatalog(options = {}) {
           source.src.length > 4 * Math.ceil(maxInput / 3) + 32) return;
       const match = /^data:(image\/(?:png|jpeg|webp));base64,([a-z0-9+/]+={0,2})$/i.exec(source.src);
       if (!match) return;
-      const bytes = Buffer.from(match[2], "base64");
-      if (mime(bytes) !== match[1].toLowerCase() || bytes.toString("base64") !== match[2]) return;
-      const image = await thumbnail(bytes, signal);
+      const image = await thumbnail({ encoded: match[2], type: match[1].toLowerCase() }, signal);
       if (!image || signal.aborted) return;
       icon.hash = "project:" + digest(image.url);
       images.set(icon.hash, image.url);
@@ -217,6 +312,11 @@ export function createAvatarLoader(signal, execute = exec, options = {}) {
         for (const [file] of files) {
           const result = await thumbnail(file, token);
           if (token.aborted || localCache.get(key) !== item) return;
+          if (result === undefined) {
+            // Backpressure is transient. Retry the file on the next poll.
+            item.identity = null;
+            break;
+          }
           if (result) {
             item.entry = entry(result);
             break;
@@ -274,9 +374,9 @@ export function createAvatarLoader(signal, execute = exec, options = {}) {
       const avatar = data.avatar;
       const upload = typeof avatar === "string" && avatar.startsWith("upload:");
       const portrait = upload || !Object.hasOwn(data, "avatar")
-        ? data.image && await thumbnail(Buffer.from(data.image, "base64"), requestSignal)
+        ? typeof data.image === "string" && await thumbnail({ encoded: data.image }, requestSignal)
         : presets(data);
-      if (!requestSignal.aborted)
+      if (!requestSignal.aborted && portrait !== undefined)
         remoteCache.set(cacheKey, { entry: entry(portrait), at: Date.now() });
     } catch {
       if (requestSignal.aborted) return;

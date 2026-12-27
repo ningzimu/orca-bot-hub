@@ -173,6 +173,13 @@ function mergeRows(host, result, history) {
   const rows = result.rows.filter((row) => {
     if (row.dispatching || (row.isBot && !row.stale)) return true;
     const id = sessionId(row.id);
+    // Only inferred tabs can be superseded by another Bot's verified
+    // session ID. A partial roster still identifies its own Bot.
+    if (row.isBot && !row.inferred) {
+      if (!previous.get(row.key)?.isBot) return true;
+      pending.set(row.key, row);
+      return false;
+    }
     if (verified.has(id)) return false;
     const name = host.owners.get(id);
     if (!name) return true;
@@ -181,7 +188,7 @@ function mergeRows(host, result, history) {
       pending.set(key, row);
       return false;
     }
-    Object.assign(row, { name, key, isBot: true, stale: true });
+    Object.assign(row, { name, key, isBot: true, inferred: true, stale: true });
     delete row.ownershipUnknown;
     result.partial = true;
     return true;
@@ -190,7 +197,8 @@ function mergeRows(host, result, history) {
   for (const r of host.rows) {
     if (keys.has(r.key)) continue;
     // A verified chat supersedes a cached inference even if its Bot name changed.
-    if (!r.dispatching && verified.has(sessionId(r.id))) continue;
+    if ((!r.isBot || r.inferred) && !r.dispatching && !pending.has(r.key) &&
+        verified.has(sessionId(r.id))) continue;
     const unavailable =
       r.isBot &&
       (result.directoryFailed ||
@@ -213,7 +221,17 @@ function mergeRows(host, result, history) {
       result.partial = true;
     }
   }
+  // Retry targets a bare session ID. It is unsafe when two Bot rosters
+  // claim that ID, even though each roster can still display its own items.
+  const claims = new Map();
   for (const r of rows) {
+    if (r.isBot && !r.dispatching) {
+      const other = claims.get(r.id);
+      if (other && other.name !== r.name) {
+        r.ownershipUnknown = other.ownershipUnknown = true;
+        r.canSend = other.canSend = false;
+      } else claims.set(r.id, r);
+    }
     if (!r.stale && !r.statusUnknown) continue;
     const old = previous.get(r.key);
     if (r.input || r.executing) {
@@ -221,8 +239,9 @@ function mergeRows(host, result, history) {
       r.canSend = false;
       continue;
     }
+    if (!r.isBot) r.resting = true;
     if (old) {
-      const prior = old.input ? history.get(r.key)?.chat ?? old : old;
+      const prior = old.input || old.executing ? history.get(r.key)?.chat ?? old : old;
       for (const field of ["bucket", "started", "turn"]) r[field] = prior[field];
       r.state = old.state;
     } else {
@@ -303,15 +322,15 @@ export function start(orca, run = cli) {
     const old = history.get(r.key),
       now = Date.now();
     const s = transition(r, old, now, action);
+    const before = old?.chat ?? old, after = s.chat ?? s;
     if (
-      (old?.dismissed ||
-        old?.bucket === "viewed" ||
-        s.dismissed ||
-        s.bucket === "viewed") &&
-      (old?.dismissed !== s.dismissed ||
-        old?.bucket !== s.bucket ||
-        old?.turn !== s.turn ||
-        old?.away !== s.away)
+      (before?.dismissed || before?.bucket === "viewed" ||
+        after.dismissed || after.bucket === "viewed") &&
+      (before?.dismissed !== after.dismissed ||
+        before?.bucket !== after.bucket ||
+        before?.turn !== after.turn ||
+        before?.away !== after.away ||
+        before?.viewedAt !== after.viewedAt)
     )
       dirty = true;
     r.bucket = s.bucket;
@@ -450,6 +469,7 @@ export function start(orca, run = cli) {
         !configured ||
         discoveryFailed ||
         hosts.some((h) => h.online === false || h.partial),
+      unassignedInput: visible.some(h => h.alerts?.length),
       warning: [
         translate(settingsWarning),
         discoveryFailed &&
@@ -457,8 +477,8 @@ export function start(orca, run = cli) {
         translate(warning),
         translate(filterWarning),
         translate(storageWarning),
-        ...visible.flatMap((h) => (h.alerts || []).map(({ name, input }) =>
-          [machine(h.env, lang()), name, translate("missingHome").replace("{n}", input.count),
+        ...visible.flatMap((h) => (h.alerts || []).map(({ name, input, conflict }) =>
+          [machine(h.env, lang()), name, translate(conflict ? "itemOwnerMismatch" : "missingHome").replace("{n}", input.count),
             truncate(input.text, 88)].filter(Boolean).join(" · "),
         )),
         ...visible
@@ -653,6 +673,10 @@ export function start(orca, run = cli) {
             if (!x || incompleteSource(x)) throw Error("INCOMPLETE_DISCOVERY");
             const candidate = validateEnvironments(x?.environments);
             const existing = new Set(hosts);
+            // Scope and settings can hide a machine without unpairing it.
+            const paired = new Set(candidate.map(e => e.id));
+            for (const previous of list)
+              if (!paired.has(previous.id)) poll.forget(previous.id);
             list = candidate;
             last = Date.now();
             discoveryFailed = false;

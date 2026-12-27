@@ -10,7 +10,7 @@ import {
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { createAvatarLoader, createProjectCatalog } from "./avatars.mjs";
-import { assemble, requestsInput } from "./model.mjs";
+import { assemble, ownerConflict, requestsInput } from "./model.mjs";
 import { messages } from "./i18n.mjs";
 export { createAvatarLoader };
 const exec = promisify(execFile);
@@ -337,12 +337,19 @@ export function collector(
   });
   // A missing page is not evidence that an outstanding question was answered.
   // Keep positive observations separate from the complete 10 s list cache.
+  const identity = (envId, bot) => JSON.stringify(
+    bot.id == null ? [envId, "name", bot.name] : [envId, "id", bot.id],
+  );
+  const version = item => Number(item.version ?? -1);
   function retainRequests(key, bot, partial) {
     const id = (i) => i.uid ?? i.id ?? i.number;
     if (partial && unresolved.has(key)) {
-      const seen = new Set(bot.items.map(id));
-      for (const i of unresolved.get(key))
-        if (!seen.has(id(i))) bot.items.push(i);
+      const seen = new Map(bot.items.map((i, index) => [id(i), index]));
+      for (const i of unresolved.get(key)) {
+        const index = seen.get(id(i));
+        if (index == null) bot.items.push(i);
+        else if (version(bot.items[index]) < version(i)) bot.items[index] = i;
+      }
     }
     const requests = bot.items.filter(requestsInput);
     if (requests.length) unresolved.set(key, requests);
@@ -378,7 +385,7 @@ export function collector(
         control.abort();
       }
     }
-    async function paged(field, args, deadline = cutoff) {
+    async function paged(field, args, deadline = cutoff, bot) {
       const values = new Map(),
         cursors = new Set();
       let cursor,
@@ -400,9 +407,20 @@ export function collector(
                   row?.orcaSessionId ??
                   row?.terminal ??
                   row?.terminalId);
-            if (!(typeof id === "string" && id) && !Number.isSafeInteger(id))
-              throw cliError("cliWrong");
-            if (!values.has(id)) values.set(id, row);
+            if (!(typeof id === "string" && id.trim()) && !Number.isSafeInteger(id)) {
+              partial = true;
+              continue;
+            }
+            if (bot && ownerConflict(bot, row)) {
+              // Isolate foreign items before deduplication. They must not
+              // replace or resolve a known request with the same UID.
+              partial = true;
+              if (requestsInput(row)) bot.conflicts.push(row);
+              continue;
+            }
+            const previous = values.get(id);
+            if (!previous || (bot && version(row) > version(previous)))
+              values.set(id, row);
           }
           cursor = page.nextCursor;
           const continuing = typeof cursor === "string" && cursor.trim() !== "";
@@ -428,6 +446,7 @@ export function collector(
       return { [field]: [...values.values()], partial };
     }
     async function fetchBots(directory) {
+      signal.throwIfAborted();
       directoryIncomplete = incompleteSource(directory);
       const roster = directory.bots.filter((b) => {
         if (b?.client || b?.server) return false;
@@ -435,7 +454,13 @@ export function collector(
         directoryIncomplete = true;
         return false;
       });
-      const bots = roster.map(({ name }) => ({ name, chats: [], items: [] }));
+      const bots = roster.map(({ id, name }) => ({ id, name, chats: [], items: [], conflicts: [] }));
+      if (!directoryIncomplete) {
+        const present = new Set(bots.map(b => identity(envId, b)));
+        for (const map of [unresolved, cache])
+          for (const key of map.keys())
+            if (JSON.parse(key)[0] === envId && !present.has(key)) map.delete(key);
+      }
       // Limit actual child processes, including cold item lookups.
       const start = startIndex.get(envId) || 0;
       const count = roster.length * 2;
@@ -446,7 +471,7 @@ export function collector(
           const task = cursor++,
             index = (start + (task >> 1)) % roster.length,
             b = roster[index];
-          const key = JSON.stringify([envId, b.id, b.name]);
+          const key = identity(envId, b);
           const items = task % 2 === 1;
           const failed = items ? failedItems : failedChats;
           // Reserve time for later waves. Rotate after failures so a long
@@ -475,6 +500,7 @@ export function collector(
                 "items",
                 ["bot", "item", "list", bot],
                 deadline,
+                bots[index],
               );
               signal.throwIfAborted();
               bots[index].items = page.items;
@@ -645,9 +671,8 @@ export function collector(
     const job = pending.get(envId);
     pending.delete(envId);
     job?.control.abort();
-    for (const map of [cache, unresolved])
-      for (const key of map.keys())
-        if (JSON.parse(key)[0] === envId) map.delete(key);
+    for (const key of cache.keys())
+      if (JSON.parse(key)[0] === envId) cache.delete(key);
   }
   function poll(target, fresh = false) {
     if (lifetime.signal.aborted) return;
@@ -699,11 +724,18 @@ export function collector(
       });
     return job.promise;
   }
+  // Settings and chat closes invalidate work in flight, not evidence.
   poll.cancel = cancel;
+  poll.forget = (envId) => {
+    cancel(envId);
+    for (const key of unresolved.keys())
+      if (JSON.parse(key)[0] === envId) unresolved.delete(key);
+  };
   poll.cancelAvatars = loadAvatars.cancel;
   poll.dispose = () => {
     lifetime.abort();
     for (const id of pending.keys()) cancel(id);
+    unresolved.clear();
   };
   return poll;
 }

@@ -272,6 +272,11 @@ function exercise() {
         result.missing++;
       for (const selector of [".t-ava", ".tree-label", ".disclose"]) {
         const x = all.map((r) => rect(r.querySelector(selector))[0]);
+        if (selector === ".t-ava") {
+          const badges = [...document.querySelectorAll(".tree section > .repo .t-ava")];
+          if (!badges.length) result.missing++;
+          x.push(...badges.map(badge => box(badge).left));
+        }
         result.avatarShift = Math.max(
           result.avatarShift,
           Math.max(...x) - Math.min(...x),
@@ -534,19 +539,37 @@ function exercise() {
   ]) });
   const withHome = document.querySelector("#summary").textContent;
   if (withHome === summaryBeforeItems || document.querySelector(".item-link")) result.auditErrors++;
-  treeExpansion.clear();
   buttons[1].click();
   const expanded = () => document.querySelectorAll(".item-link");
   const counts = document.querySelectorAll(".item-count");
   if (counts.length !== 2 || expanded().length !== 1 ||
       counts[0].getAttribute("aria-expanded") !== "false" ||
       counts[1].getAttribute("aria-expanded") !== "true") result.auditErrors++;
+  const quietChat = { ...child, openItems: childItems.slice(0, 3) };
+  const withRequest = { ...question, openItems: childItems.slice(3) };
+  for (const row of [quietChat, withRequest]) {
+    render({ hosts, ...sessionSummary([{ ...bots[0], openItems: childItems.slice(0, 3) }, row]) });
+    if (expanded().length !== (row.input ? 1 : 0)) result.auditErrors++;
+  }
+  context(counts[1]);
+  if (document.querySelector("#ctxmenu").hidden || ctxRow?.key !== question.key)
+    result.overlayErrors++;
+  closeCtx();
+  context(expanded()[0]);
+  if (!document.querySelector("#ctxmenu").hidden) result.overlayErrors++;
+  if (getComputedStyle(counts[0]).fontSize !== "11px") result.auditErrors++;
   counts[0].click();
   if (expanded().length !== 4 || document.querySelectorAll(".tree [data-key]").length !== 2 ||
       document.querySelector("#summary").textContent !== withHome) result.auditErrors++;
   for (const item of expanded()) {
     const parent = item.parentNode.previousElementSibling.querySelector(".leaf");
     const status = item.querySelector(".item-status");
+    const number = item.querySelector(".item-num");
+    const dot = box(parent.querySelector(".signal"));
+    const guide = box(item.parentNode).left + .5;
+    if (Math.abs(dot.left + dot.width / 2 - guide) > .5 ||
+        number.scrollWidth > number.clientWidth || getComputedStyle(item).fontSize !== "11px")
+      result.auditErrors++;
     if (box(item).left <= box(parent).left || item.scrollWidth > item.clientWidth ||
         box(item).right > innerWidth || box(item.querySelector(".tree-label")).width < 20 ||
         status.scrollWidth > status.clientWidth || item.dataset.parent !== parent.dataset.key ||
@@ -1074,15 +1097,54 @@ function exercise() {
         !lawn[1]?.querySelector(".project-badge b")) result.filterErrors++;
     for (const [i, button] of lawn.entries()) {
       const label = button.querySelector(".tag span");
-      const moving = () => label.getAnimations().length;
+      const inner = label.querySelector("bdi");
+      const motions = () => inner.getAnimations();
       const expected = i || matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 1;
-      if (moving() || !button.title.includes(quiet[i].project) ||
+      if (motions().length || !button.title.includes(quiet[i].project) ||
           getComputedStyle(label).textOverflow !== "ellipsis") result.auditErrors++;
       for (const [enter, leave] of [["pointerover", "pointerout"], ["focusin", "focusout"]]) {
         button.dispatchEvent(new Event(enter, { bubbles: true }));
-        if (moving() !== expected) result.auditErrors++;
+        if (motions().length !== expected) result.auditErrors++;
+        if (expected) {
+          const first = motions()[0];
+          const frames = first.effect.getKeyframes();
+          if (frames.length !== 4 || !frames[2].transform.includes("translateX(-") ||
+              frames.some(f => f.textIndent)) result.auditErrors++;
+          render();
+          if (motions()[0] !== first) result.auditErrors++;
+          // A changed width and a renamed session must both recompute travel.
+          label.style.maxWidth = "22px";
+          window.onresize();
+          const second = motions()[0];
+          if (!second || second === first) result.auditErrors++;
+          const original = quiet[i].project;
+          quiet[i].project = original + "extended";
+          render();
+          if (!motions().length || motions()[0] === second) result.auditErrors++;
+          quiet[i].project = original;
+          label.style.removeProperty("max-width");
+          render();
+          const matches = button.matches;
+          button.matches = selector => selector === (leave === "pointerout" ? ":focus-visible" : ":hover");
+          const held = motions()[0];
+          button.dispatchEvent(new Event(leave, { bubbles: true }));
+          if (motions()[0] !== held) result.auditErrors++;
+          button.matches = matches;
+          Object.defineProperty(reducedMotion, "matches", { configurable: true, value: true });
+          reducedMotion.dispatchEvent(new Event("change"));
+          if (motions().length || getComputedStyle(label).textOverflow !== "ellipsis") result.auditErrors++;
+          delete reducedMotion.matches;
+          reducedMotion.dispatchEvent(new Event("change"));
+          if (!motions().length) result.auditErrors++;
+        }
         button.dispatchEvent(new Event(leave, { bubbles: true }));
-        if (moving()) result.auditErrors++;
+        if (expected) {
+          const back = motions()[0];
+          if (back?.effect.getTiming().duration !== 180) result.auditErrors++;
+          back?.finish();
+          back?.onfinish?.();
+        }
+        if (motions().length || getComputedStyle(label).textOverflow !== "ellipsis") result.auditErrors++;
       }
     }
     document.querySelector('[data-tree-status="idle"]').click();

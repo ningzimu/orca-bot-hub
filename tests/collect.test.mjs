@@ -206,7 +206,7 @@ test("P2-01 four hung reads on A and B release their slots in time for C", async
       if (bot === "--bot=C")
         return {
           chats: [{ id: "healthy" }],
-          items: [{ number: 1, status: "working" }],
+          items: [{ number: 1, status: "working", chatId: "healthy" }],
         };
       return { ...empty, bots: ["A", "B", "C"].map((name) => ({ name })) };
     },
@@ -226,6 +226,8 @@ test("P2-01 four hung reads on A and B release their slots in time for C", async
       host.rows.map((r) => r.id),
       ["healthy"],
     );
+    assert.deepEqual(host.rows[0].openItems, [{ number: 1, title: "", status: "in_progress" }]);
+    assert.ok(!host.rows[0].input && !host.rows[0].executing);
     assert.deepEqual(host.failedBots.sort(), ["A", "B"]);
     assert.ok(hung.every((signal) => signal.aborted));
   }
@@ -292,5 +294,46 @@ test("P2-01 host cancellation and shutdown abort both active SSH calls and disca
     assert.equal(started.length, 2);
     assert.ok(started.every((s) => s.aborted));
     stop.abort();
+  }
+});
+
+test("A-P2-1 later higher versions win even beside invalid item records", async t => {
+  const poll = collector(async (_, args) => {
+    if (args[1] !== "item") return { ...empty, chats: [{ id:"home", home:true }] };
+    if (args.includes("--cursor=more")) return { items: [
+      { uid:"q", status:"needs_you", version:2 }, { uid:"resolved", status:"planned", version:"9" },
+    ] };
+    return { items: [null, { bad:true }, { uid:"q", status:"planned", version:1 },
+      { uid:"resolved", status:"done", version:"10" }, { uid:"valid", status:"needs_you" }],
+      nextCursor:"more" };
+  }, result => result);
+  t.after(() => poll.dispose());
+  const result = await poll("local");
+  assert.ok(result.partial);
+  assert.equal(result.rows[0].input.count, 2);
+  assert.equal(result.rows[0].openItems.length, 2);
+});
+
+test("A-P0-1 only confirmed removal or replacement forgets unanswered requests", async t => {
+  let bots = [{ id:"a", name:"Atlas" }], partial = false;
+  const poll = collector(async (_, args) => {
+    if (args[1] === "item") return partial ? { items:[], partial } :
+      { items:[{ uid:"q", status:"needs_you" }] };
+    return { ...empty, bots, chats:[{ id:"h", home:true }] };
+  }, result => result);
+  t.after(() => poll.dispose());
+  for (const removal of ["bot", "host", "replacement"]) {
+    partial = false;
+    await poll("local", true);
+    partial = true;
+    poll.cancel("local");
+    assert.ok((await poll("local")).rows[0].input);
+    if (removal === "host") poll.forget("local");
+    else {
+      bots = removal === "bot" ? [] : [{ id:"b", name:"Atlas" }];
+      await poll("local");
+      bots = [{ id:"a", name:"Atlas" }];
+    }
+    assert.ok(!(await poll("local")).rows[0].input);
   }
 });

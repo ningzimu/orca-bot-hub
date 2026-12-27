@@ -2182,3 +2182,223 @@ test("verified item signals survive a runtime gap without enabling navigation or
   assert.equal(f.row().bucket, "idle");
   assert.equal(f.notices().length, 1);
 });
+
+for (const event of ["settings", "unrelated close", "rename"])
+  test("A-P0-1 unanswered requests survive " + event + " and an incomplete next page", async t => {
+    let name = "Atlas", page = { items: [{ uid: "q", status: "needs_you", title: "Pick one" }] };
+    const f = setup(t, {
+      chats: [{ id: "home", home: true }, side],
+      intercept(_, args) {
+        if (args[0] === "bot" && args[1] === "list") return { bots: [{ id: "one", name }] };
+        if (args[1] === "item") return page;
+        if (args[2] === "close") {
+          this.chats = this.chats.slice(0, 1);
+          return { bot: name, chats: [{ chatId: side.id, status: "closed" }] };
+        }
+        if (args[1] === "chats") return { bot: name, chats: this.chats };
+      },
+    });
+    await flush();
+    assert.equal(f.row("home").bucket, "needs_you");
+    page = { items: [], partial: true };
+    if (event === "settings") await f.configure();
+    if (event === "unrelated close") {
+      const result = await f.rpc["bot.closeChats"]({
+        envId: "local", botName: name, chatIds: [side.id], activity: [1],
+      });
+      assert.equal(result.closedCount, 1);
+    }
+    if (event === "rename") name = "Nova";
+    await f.refresh();
+    const home = f.row("home");
+    assert.equal(home.name, name);
+    assert.equal(home.bucket, "needs_you");
+    for (const op of ["snooze", "settle", "done"])
+      await assert.rejects(f.rpc.act({ ...home, op, until: Date.now() + 60000 }));
+    page = { items: [] };
+    await f.refresh();
+    assert.equal(f.row("home").bucket, "idle");
+  });
+
+test("A-P0-1 hiding a host preserves its pending requests until discovery confirms removal", async t => {
+  let enabled = true, partial = false;
+  const f = setup(t, {
+    discovery: remote("second"),
+    chats: [{ id: "home", home: true }],
+    readSettings: () => ({ includeRemoteEnvironments: enabled }),
+    intercept(id, args) {
+      if (id === "second" && args[1] === "item")
+        return partial ? { items: [], partial } : { items: [{ uid: "q", status: "needs_you" }] };
+    },
+  });
+  await flush();
+  const home = () => f.row("home", "node-a");
+  assert.equal(home().bucket, "needs_you");
+  enabled = false;
+  await f.configure();
+  await flush();
+  assert.equal(home(), undefined);
+  partial = enabled = true;
+  await f.configure();
+  await flush();
+  assert.equal(home().bucket, "needs_you");
+  f.discovery = { environments: [] };
+  await f.refresh();
+  assert.equal(home(), undefined);
+  f.discovery = remote("second");
+  await f.refresh();
+  assert.equal(home().bucket, "idle");
+});
+
+for (const end of [{ status: "done" }, { status: "needs_you", closedAt: 1 }])
+  test("A-P0-2 terminal evidence protects flat Bot chats from project retry " + end.status, async t => {
+    const f = setup(t, { intercept(_, args) {
+      if (args[1] === "chats") throw Error("unavailable");
+      if (args[1] === "item") return { items: [{ uid: "past", chat: { id: side.id }, ...end }] };
+      if (args[0] === "worktree") return { worktrees: [{ worktreeId: "w", displayName: "Draft" }] };
+      if (args[0] === "agent") return { agents: [
+        { kind: "chat", state: "failed", orcaSessionId: side.id, worktreeId: "w" },
+      ] };
+    } });
+    await flush();
+    const row = f.row();
+    await assert.rejects(f.rpc.act({ ...row, op: "retry", canSend: true }));
+    assert.equal(agentSends(f).length, 0);
+    assert.ok(row.isBot && row.stale && !row.canSend && !row.openItems && !row.input);
+    assert.equal(f.rpc.state().counts.needs_you, 0);
+  });
+
+test("A-P1-1 renewed dispatch uses latest for liveness and consumes its worker only once", () => {
+  const bot = { name: "Atlas", chats: [side], items: [{
+    status: "in_progress", chatId: side.id,
+    links: [{ kind: "dispatch", ref: "first", latest: "renewal", state: "working" }],
+  }] };
+  const worker = { dispatchId: "renewal", liveness: "live", workspace: "w" };
+  const old = { ...worker, dispatchId: "first", state: "succeeded" };
+  for (const workers of [[old, worker], [worker], [old, { ...worker, state: "succeeded" }]]) {
+    const rows = assemble("local", { worktrees: [] }, [], [bot], workers);
+    assert.equal(rows.length, 1);
+    assert.equal(transition(rows[0]).bucket, workers.at(-1).state ? "review" : "working");
+  }
+});
+
+test("A-P1-2 member Home cannot absorb owner requests, ambiguous legacy Homes warn", () => {
+  const member = { id: "member", home: true, homeOf: "member" };
+  const owner = { id: "owner", home: true, homeOf: "owner" };
+  for (const chats of [[member, owner], [member], [{ id:"a", home:true }, { id:"b", home:true }]]) {
+    const alerts = [];
+    const rows = assemble("local", { worktrees: [] }, [], [{
+      name: "Atlas", chats, items: [{ uid: "x", status: "needs_you", chatId: "gone" }],
+    }], [], "local", false, false, alerts);
+    assert.ok(rows.every(r => r.home));
+    assert.ok(!rows[0].input && !rows[0].openItems);
+    assert.equal(alerts.length, chats.includes(owner) ? 0 : 1);
+    if (chats.includes(owner)) assert.ok(rows[1].ownerHome && rows[1].input);
+  }
+});
+
+test("A-P1-3 transferring a live run to Home removes the stale side chat overlay", async t => {
+  const f = setup(t, { chats: [{ id: "h", home: true }, { ...side, unread: false }],
+    intercept(_, args) {
+      if (args[0] === "agent") return { agents: [{ orcaSessionId: side.id, kind: "chat" }] };
+      if (args[1] === "item") return { items: [{ uid: "run", chatId: side.id,
+        status: "working", links: [{ kind: "dispatch", state: "working" }] }] };
+    },
+  });
+  await flush();
+  assert.equal(f.row().bucket, "working");
+  f.chats.pop();
+  for (let i = 0; i < 2; i++) {
+    await f.refresh();
+    assert.equal(f.rpc.state().counts.working, 1);
+    assert.equal(f.row("h").bucket, "working");
+    assert.ok(f.row().stale && !f.row().executing && !f.row().canSend);
+  }
+});
+
+test("A-P1-5 flat delegates and unavailable worktrees never reappear as ready", async t => {
+  let state = "embedded";
+  const agent = { orcaSessionId:"prior", worktreeId:"w", state:"done", kind:"chat" };
+  const f = setup(t, { chats: [], intercept(_, args) {
+    if (args[0] === "agent") return { agents: [agent] };
+    if (args[0] === "worktree") {
+      if (state === "missing") throw Error("offline");
+      return { worktrees: [{ worktreeId:"w", status:"active",
+        workspaceStatus:state === "completed" ? "completed" : "in-progress",
+        bot: state === "flat" || state === "embedded" ? "Atlas" : null,
+        agents: state === "embedded" ? [agent] : [],
+      }] };
+    }
+  } });
+  await flush();
+  assert.equal(f.row("prior").related, true);
+  state = "flat";
+  await f.refresh();
+  assert.equal(f.row("prior").delegatedFrom, "Atlas");
+  for (state of ["completed", "missing", "ready"]) {
+    await f.refresh();
+    assert.equal(!!f.row("prior").resting, state !== "ready");
+  }
+});
+
+for (const op of ["settle", "view"])
+  test("A-P1-6 " + op + " survives a restart underneath a request", async t => {
+    let items = [];
+    const f = setup(t, { intercept(_, args) {
+      if (args[1] === "item") return { items };
+    } });
+    await flush();
+    await f.rpc.act({ ...f.row(), op });
+    const saved = f.db.get("inbox.v2").marks;
+    assert.equal(saved.length, 1);
+    items = [{ uid: "q", chatId: side.id, status: "needs_you" }];
+    await f.refresh();
+    assert.ok(!f.row().settled && f.row().bucket === "needs_you");
+    await f.rpc.act({ ...f.row(), op: "pin" });
+    assert.deepEqual(f.db.get("inbox.v2").marks, saved);
+    await f.worker.dispose();
+    items = [];
+    f.launch();
+    await flush();
+    assert.equal(f.row().bucket, op === "view" ? "viewed" : "idle");
+    assert.ok(f.row().pinned);
+  });
+
+test("A-P1-9 foreign owner is isolated from Home and retried outside the complete cache", async t => {
+  let reads = 0;
+  const poll = collector(async (_, args) => {
+    if (args[1] === "item") return { items: [{ uid: "request", status: "needs_you",
+      title: "Foreign title", owner: { botId: ++reads === 1 ? "other" : "one" } }] };
+    return { ...empty(), bots: [{ id: "one", name: "Atlas" }], chats: [{ id:"home", home:true }] };
+  }, x => x);
+  t.after(() => poll.dispose());
+  const first = await poll("local");
+  assert.ok(first.partial && first.alerts[0].conflict && !first.rows[0].openItems && !first.rows[0].input);
+  assert.equal(first.alerts[0].input.text, "");
+  const recovered = await poll("local");
+  assert.ok(!recovered.partial && recovered.rows[0].input && !recovered.alerts.length);
+  assert.equal(reads, 2);
+});
+
+test("A-P1-10 another Bot with a verified matching ID cannot erase a partial request", async t => {
+  let partial = true;
+  const f = setup(t, { intercept(_, args) {
+    if (args[0] !== "bot") return;
+    if (args[1] === "list") return { bots: [{name:"A"}, {name:"B"}] };
+    const b = args.includes("--bot=B");
+    if (args[1] === "item") return { items: b ? [
+      { uid:"q", status:"needs_you", chatId:side.id },
+    ] : [] };
+    return { chats: [side], bot: b ? "B" : "A", partial:b && partial };
+  } });
+  await flush();
+  for (partial of [true, false, true]) {
+    await f.refresh();
+    const state = f.rpc.state();
+    const b = state.rows.find(r => r.name === "B");
+    assert.equal(state.counts.needs_you, 1);
+    assert.ok(b.input && b.openItems.length === 1 && b.bucket === "needs_you");
+    assert.ok(state.rows.every(r => r.ownershipUnknown && !r.canSend));
+    if (partial) await assertReadOnly(f, b);
+  }
+});

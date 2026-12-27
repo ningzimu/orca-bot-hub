@@ -217,7 +217,7 @@ test("Orca 1.4.321 exit 1 still delivers closed/refused/already-closed JSON", as
     closedCount: 1,
     closedIds: ["side-0"],
     skippedCount: 3,
-    skippedReasons: ["有未结待办", "正在工作或等待回复", "此前已关闭"],
+    skippedReasons: ["有未结事项", "正在工作或等待回复", "此前已关闭"],
     unsupportedRemote: false,
     error: null,
   });

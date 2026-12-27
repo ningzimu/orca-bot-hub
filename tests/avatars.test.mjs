@@ -23,6 +23,7 @@ function home(path, bot = "Atlas") {
 }
 const local = (load, ...worktrees) => load("local", { worktrees }, "local", "", {});
 const config = (path, data) => writeFileSync(join(path, "bot.json"), JSON.stringify(data));
+const pixel = Buffer.from("UklGRhoAAABXRUJQVlA4TA4AAAAvAAAAAAcQEf0PRET/Aw==", "base64");
 const webp = suffix => Buffer.from("RIFF0000WEBP" + suffix);
 const dataUrl = bytes => "data:image/webp;base64," + bytes.toString("base64");
 
@@ -108,7 +109,9 @@ test("without Bun a 120+ KB legacy avatar passes directly up to 512 KiB and stay
     const load = loader(t, { platform, Image: null });
     for (const size of [120001, 512 * 1024, 512 * 1024 + 1]) {
       const bytes = Buffer.alloc(size);
-      bytes.writeUIntBE(0xffd8ff, 0, 3);
+      // Synthetic single-component SOF, scan header, payload and EOI.
+      bytes.write("ffd8ffc0000b080001000101011100ffda0008010100003f00", "hex");
+      bytes.writeUInt16BE(0xffd9, size - 2);
       writeFileSync(file, bytes);
       const { avatars } = await local(load, home(dir));
       if (size > 512 * 1024) assert.equal(avatars.Atlas, undefined);
@@ -223,8 +226,8 @@ test("bot.json controls uploads, raw emoji, presets and explicit reset even if a
     config(dir, data);
     return (await local(load, home(dir))).avatars.Atlas;
   };
-  writeFileSync(join(dir, "avatar.png"), webp("upload"));
-  assert.equal((await read({ avatar: "upload:v2" })).url, dataUrl(webp("upload")));
+  writeFileSync(join(dir, "avatar.png"), pixel);
+  assert.equal((await read({ avatar: "upload:v2" })).url, dataUrl(pixel));
   assert.deepEqual(await read({ avatar: "🧑🏽‍💻", avatarColor: "#111111" }),
     { emoji: "🧑🏽‍💻", dark: true, color: "#111111" });
   const mascot = await read({ avatar: "mascot:A1", avatarOutfit: "reviewer", avatarColor: "red;" });
@@ -255,7 +258,7 @@ test("opt-in SSH returns only avatar fields and uploads through the same thumbna
   const answers = [
     { avatar: "mascot:A1", avatarOutfit: "reviewer" },
     { avatar: "🌱", avatarColor: "#202020" },
-    { avatar: "upload:1", image: webp("remote").toString("base64") },
+    { avatar: "upload:1", image: pixel.toString("base64") },
   ];
   const calls = [];
   const load = loader(t, { resources: dir, Image: null }, async (cmd, args) => {
@@ -270,7 +273,7 @@ test("opt-in SSH returns only avatar fields and uploads through the same thumbna
   assert.equal(calls.length, 3);
   assert.ok(avatars.Bot0.small);
   assert.equal(avatars.Bot1.emoji, "🌱");
-  assert.equal(avatars.Bot2.url, dataUrl(webp("remote")));
+  assert.equal(avatars.Bot2.url, dataUrl(pixel));
   for (const [cmd, args] of calls) {
     assert.equal(cmd, "ssh");
     assert.doesNotMatch(args.at(-1), /demo '/);
@@ -318,4 +321,69 @@ test("project icons only accept inline raster images, safe symbols and colors", 
   for (const i of [2, 3, 4, 5, 6, 8, 10, 11])
     assert.deepEqual(projects.get("r" + i).icon, {});
   assert.equal(globalThis.fetch.mock.callCount(), 0);
+});
+
+test("A-P1-7 no decoder rejects incomplete containers and oversized frames", async () => {
+  const { createProjectCatalog } = await import("../src/avatars.mjs");
+  const one = png(1), huge = Buffer.from(one);
+  huge.writeUInt32BE(9999, 16);
+  huge.writeUInt32BE(9999, 20);
+  huge.writeUInt32BE(crc32(huge.subarray(12, 29)), 29);
+  const largeWebp = Buffer.from(pixel);
+  largeWebp.writeUInt32LE(0x0fffffff, 21);
+  const jpeg = Buffer.from("ffd8ffc0000b080001000101011100ffda0008010100003f0000ffd9", "hex");
+  const largeJpeg = Buffer.from(jpeg);
+  largeJpeg.writeUInt32BE(0x40004000, 7);
+  const samples = [
+    ["png", one], ["webp", pixel], ["jpeg", jpeg],
+    ["png", one.subarray(0, 12)], ["png", one.subarray(0, -5)], ["png", huge],
+    ["webp", pixel.subarray(0, -1)], ["webp", largeWebp],
+    ["jpeg", jpeg.subarray(0, -2)], ["jpeg", largeJpeg],
+  ];
+  const { projects, images } = await createProjectCatalog({ Image: null })(
+    samples.map(([type, bytes], i) => ({
+      id: "r" + i, badgeColor: "#113355",
+      repoIcon: { type: "image", src: "data:image/" + type + ";base64," + bytes.toString("base64") },
+    })), new AbortController().signal);
+  assert.equal(images.size, 3);
+  for (const [i] of samples.entries()) {
+    assert.equal(!!projects.get("r" + i).icon.hash, i < 3);
+    assert.equal(projects.get("r" + i).icon.color, "#113355");
+  }
+});
+
+test("A-P1-8 blocking codecs cannot retain aborted callers or unbounded queued images", async () => {
+  const { createProjectCatalog } = await import("../src/avatars.mjs");
+  const release = Promise.withResolvers();
+  let starts = 0;
+  class Image {
+    resize() { return this; }
+    webp() { return this; }
+    toBuffer() { return ++starts <= 2 ? release.promise : pixel; }
+  }
+  const load = createProjectCatalog({ Image });
+  const records = (bytes, n) => {
+    const src = "data:image/png;base64," + bytes.toString("base64");
+    return Array.from({ length: n }, (_, i) => ({ id:"r" + i, repoIcon: { type:"image", src } }));
+  };
+  const cancel = new AbortController();
+  const pending = load(records(png(1), 80), cancel.signal);
+  assert.equal(starts, 2);
+  cancel.abort();
+  assert.equal((await pending).images.size, 0);
+  for (let i = 0; i < 3; i++) {
+    const stop = new AbortController();
+    const next = load(records(png(32), 40), stop.signal);
+    stop.abort();
+    assert.equal((await next).images.size, 0);
+  }
+  assert.equal(starts, 2);
+  release.resolve(pixel);
+  await flush();
+  await load(records(png(1), 80), new AbortController().signal);
+  assert.equal(starts, 2 + 2 + 32);
+  const before = starts;
+  const bytes = png();
+  await load(records(bytes, 12), new AbortController().signal);
+  assert.equal(starts - before, 2 + Math.floor(8 * 1024 * 1024 / bytes.toString("base64").length));
 });

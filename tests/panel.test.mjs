@@ -356,6 +356,9 @@ test("settled pagination, search and zero state", () => {
   run("folded.delete('settled');render()");
   assert.match(html(), /展开更多/);
   assert.doesNotMatch(html(), /closed10/);
+  run("$('#find').value='   ';render()");
+  assert.match(html(), /展开更多/);
+  assert.doesNotMatch(html(), /closed10/);
   run("limit+=10;render()");
   assert.match(html(), /closed10/);
   run("$('#find').value='closed10';render()");
@@ -1471,4 +1474,62 @@ test("only Sessions discloses item labels, with chat-only counts and stable pare
   }
   await run('clickNode({branch:JSON.stringify([false,"items","home"])}, true)');
   assert.doesNotMatch(html(), /#21|#22|#23/);
+});
+
+test("A-P1-4 automatic expansion follows item urgency until explicitly overridden", async () => {
+  const { run, html } = inboxContext();
+  run(`
+    mode = TREE;
+    const chat = { key:"s", name:"N0", env:"local", isBot:true, home:false, title:"Example" };
+    function updateRequest(needed) {
+      model.rows = [{ ...chat, bucket: needed ? "needs_you" : "idle",
+        input: needed ? { count:1, text:"Check" } : null,
+        openItems:[{ number:4, status:needed ? "needs_you" : "planned", title:"Sample" }] }];
+      render(model);
+    }
+    function choose(parts, expanded) {
+      const b = { dataset:{ branch:JSON.stringify([false,...parts]) },
+        getAttribute:()=>String(expanded), closest:()=>null };
+      return document.onclick({ target:{ closest:s=>s.startsWith("button,") ? b : null } });
+    }
+  `);
+  for (const needed of [false, true, false, true]) {
+    run("updateRequest(" + needed + ")");
+    assert.equal(html().includes("item-link"), needed);
+    assert.equal(run("treeExpansion.size"), 0);
+  }
+  await run('choose(["items","s"], true)');
+  run("updateRequest(false);updateRequest(true)");
+  assert.doesNotMatch(html(), /item-link/);
+  assert.match(html(), /item-count/);
+  await run('choose(["local","bot","N0"], true)');
+  run("updateRequest(false);updateRequest(true)");
+  assert.doesNotMatch(html(), /item-count/);
+  assert.equal(run("treeExpansion.size"), 2);
+});
+
+test("A-P2-2 missing owner Home warns instead of displaying Inbox Zero", () => {
+  const { run, html } = inboxContext();
+  run(`
+    model.rows = [{...model.rows[0], bucket:"idle", home:false}];
+    model.warning = "Check Orca Items";
+    model.unassignedInput = true;
+    render(model);
+  `);
+  assert.match(html(), /Check Orca Items/);
+  assert.doesNotMatch(html(), /Inbox Zero/);
+  run("model.warning='';model.unassignedInput=false;render(model)");
+  assert.match(html(), /Inbox Zero/);
+});
+
+test("B-P2-3 blank names and dark colors still yield a legible project badge", () => {
+  const { run, html } = inboxContext();
+  run(`
+    model.rows = [{key:"p", env:"local", project:"  ", name:"  ", worktree:"  Demo  ",
+      projectIcon:{color:"#101010"}, title:"Draft", bucket:"working"}];
+    render(model);
+  `);
+  assert.equal(run("projectName(rows[0])"), "Demo");
+  assert.match(html(), /project-badge edge .*#101010.*<b>D<\/b>/s);
+  assert.equal(run('projectName({name:" "})'), messages["zh-CN"].project);
 });

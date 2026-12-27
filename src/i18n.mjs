@@ -26,7 +26,7 @@ const pairs = {
   confirm: ["Close chats", "确认关闭"],
   cleanupDetail: [
     "History is kept. Orca skips active chats and chats with open items.",
-    "历史记录会保留，工作中或挂有待办的聊天会被 Orca 自动跳过。",
+    "历史记录会保留，工作中或挂有事项的聊天会被 Orca 自动跳过。",
   ],
   empty: [
     "Create a bot or open a project workspace to see it here.",
@@ -54,6 +54,10 @@ const pairs = {
   itemWaiting: ["Waiting", "等待中"],
   itemProgress: ["In progress", "进行中"],
   multipleInputs: ["{n} requests", "{n} 条待拍板"],
+  itemOwnerMismatch: [
+    "Needs you ({n}). Item owner mismatch. Check Orca Items.",
+    "有 {n} 条待拍板，事项归属不一致，请核对 Orca 事项。",
+  ],
   missingHome: [
     "Needs you ({n}). Home chat unavailable. Check Orca Items.",
     "有 {n} 条待拍板，主聊暂不可用，请查看 Orca 事项。",
@@ -221,7 +225,7 @@ const pairs = {
   ],
   already: ["Already closed", "此前已关闭"],
   homeProtected: ["Home chats are protected", "主聊受保护"],
-  openItems: ["Open items", "有未结待办"],
+  openItems: ["Open items", "有未结事项"],
   hasWorkers: [
     "Running workers, unread mail or pending requests",
     "有运行中的 Worker、未读邮件或待回复请求",

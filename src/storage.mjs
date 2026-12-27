@@ -117,7 +117,8 @@ export async function loadInbox(storage) {
 export function packInbox(history, triage) {
   const value = {
     version: 2,
-    marks: [...normalize([...history], true)],
+    marks: [...normalize([...history].map(([key, s]) =>
+      [key, s.chat ? { ...s.chat, missingSince: s.missingSince } : s]), true)],
     triage: [...triage],
   };
   const raw = JSON.stringify(value);
@@ -155,8 +156,8 @@ export function pruneMissing(map, envId, current, now) {
       !value.activeTurn &&
       !value.snoozedUntil &&
       !value.settledTurn &&
-      !value.dismissed &&
-      value.bucket !== "viewed"
+      !(value.chat ?? value).dismissed &&
+      (value.chat ?? value).bucket !== "viewed"
     ) {
       map.delete(key);
     } else if (!value.missingSince) {

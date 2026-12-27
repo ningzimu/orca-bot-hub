@@ -571,9 +571,8 @@ test("local avatar loader validates magic bytes, caches by mtime and ignores inv
     assert.equal(await read(), null);
     writeFileSync(join(dir, "avatar.png"), "not-a-png");
     assert.equal(await read(), null);
-    const pngBytes = Buffer.from([
-      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0,
-    ]);
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
     writeFileSync(join(dir, "avatar.png"), pngBytes);
     const first = await read();
     assert.equal(first, "data:image/png;base64," + pngBytes.toString("base64"));
@@ -1327,7 +1326,7 @@ for (const env of ["local", "paired"])
   });
 
 test("sleeping or completed workspaces are not ready, embedded and flat sessions still report activity", () => {
-  for (const patch of [{ status: "inactive" }, { workspaceStatus: "completed" }, { status: "active" }]) {
+  for (const patch of [{ status: "inactive" }, { workspaceStatus: "completed" }, { status: "active", workspaceStatus: "in-progress" }]) {
     const rows = assemble("local", { worktrees: [{
       ...patch, repoId: "r", worktreeId: "w", displayName: "Draft",
       agents: [{ orcaSessionId: "active", state: "working" }],
