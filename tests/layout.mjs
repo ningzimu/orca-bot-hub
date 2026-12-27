@@ -272,10 +272,10 @@ function exercise() {
         result.missing++;
       for (const selector of [".t-ava", ".tree-label", ".disclose"]) {
         const x = all.map((r) => rect(r.querySelector(selector))[0]);
-        if (selector === ".t-ava") {
-          const badges = [...document.querySelectorAll(".tree section > .repo .t-ava")];
-          if (!badges.length) result.missing++;
-          x.push(...badges.map(badge => box(badge).left));
+        if (selector !== ".disclose") {
+          const peers = [...document.querySelectorAll(".tree section > .repo " + selector)];
+          if (!peers.length) result.missing++;
+          x.push(...peers.map(el => box(el).left));
         }
         result.avatarShift = Math.max(
           result.avatarShift,
@@ -533,50 +533,77 @@ function exercise() {
   const summaryBeforeItems = document.querySelector("#summary").textContent;
   const childItems = ["planned", "waiting", "in_progress", "needs_you"].map((status, i) =>
     ({ status, number: 1000 + i, title: "Example long title ".repeat(12) }));
-  render({ hosts, ...sessionSummary([
-    { ...bots[0], openItems: childItems.slice(0, 3) },
-    { ...question, openItems: childItems.slice(3) },
+  const quietChat = { ...child, openItems: childItems.slice(0, 3) };
+  const withRequest = { ...question, openItems: childItems.slice(3) };
+  const renderBranches = row => render({ hosts, ...sessionSummary([
+    { ...bots[0], openItems: childItems.slice(0, 3) }, row,
+    { ...child, key: "plain", title: "No items" },
+    { ...projects[0], worktree: "Feature", workspaceId: "feature" },
   ]) });
+  renderBranches(withRequest);
   const withHome = document.querySelector("#summary").textContent;
   if (withHome === summaryBeforeItems || document.querySelector(".item-link")) result.auditErrors++;
   buttons[1].click();
   const expanded = () => document.querySelectorAll(".item-link");
-  const counts = document.querySelectorAll(".item-count");
-  if (counts.length !== 2 || expanded().length !== 1 ||
-      counts[0].getAttribute("aria-expanded") !== "false" ||
-      counts[1].getAttribute("aria-expanded") !== "true") result.auditErrors++;
-  const quietChat = { ...child, openItems: childItems.slice(0, 3) };
-  const withRequest = { ...question, openItems: childItems.slice(3) };
-  for (const row of [quietChat, withRequest]) {
-    render({ hosts, ...sessionSummary([{ ...bots[0], openItems: childItems.slice(0, 3) }, row]) });
-    if (expanded().length !== (row.input ? 1 : 0)) result.auditErrors++;
+  const toggles = document.querySelectorAll(".chat-line .item-toggle");
+  const chats = [...document.querySelectorAll(".chat-line")];
+  const worktree = document.querySelector(".tree .branch > .repo");
+  if (toggles.length !== 2 || chats.length !== 3 || expanded().length !== 4 ||
+      document.querySelector(".item-count") || !worktree ||
+      [...toggles].some(t => t.getAttribute("aria-expanded") !== "true" || t.textContent ||
+        t.nextElementSibling?.classList.contains("leaf") !== true)) result.auditErrors++;
+  // Each guide starts at the center of its parent arrow on both sides of the tree.
+  const center = el => box(el).left + box(el).width / 2;
+  for (const parents of [
+    [document.querySelector(".tree-row"), document.querySelector(".tree section > .repo")],
+    [worktree, ...chats.filter(line => line.querySelector(".item-toggle"))],
+  ]) {
+    const arrows = parents.map(p => p.querySelector(".chev"));
+    if (spread(arrows.map(center)) > .01) result.auditErrors++;
+    for (const [i, parent] of parents.entries()) {
+      const guide = parent.nextElementSibling;
+      const arrow = arrows[i];
+      if (!guide.classList.contains("branch") ||
+          Math.abs(center(arrow) - box(guide).left - .5) > .01 ||
+          Math.abs(box(guide).top - box(parent).bottom) > .01 ||
+          box(arrow).width !== 12 || box(arrow).height !== 12) result.auditErrors++;
+    }
   }
-  context(counts[1]);
+  for (const selector of [".leaf .signal", ".leaf .tree-label"])
+    if (spread(chats.map(line => box(line.querySelector(selector)).left)) > .01) result.auditErrors++;
+  if (box(worktree.querySelector(".tree-label")).left !== box(chats[0].querySelector(".signal")).left)
+    result.auditErrors++;
+  context(toggles[1]);
   if (document.querySelector("#ctxmenu").hidden || ctxRow?.key !== question.key)
     result.overlayErrors++;
   closeCtx();
   context(expanded()[0]);
   if (!document.querySelector("#ctxmenu").hidden) result.overlayErrors++;
-  if (getComputedStyle(counts[0]).fontSize !== "11px") result.auditErrors++;
-  counts[0].click();
-  if (expanded().length !== 4 || document.querySelectorAll(".tree [data-key]").length !== 2 ||
+  if (document.querySelectorAll(".tree [data-key]").length !== 4 ||
       document.querySelector("#summary").textContent !== withHome) result.auditErrors++;
   for (const item of expanded()) {
     const parent = item.parentNode.previousElementSibling.querySelector(".leaf");
     const status = item.querySelector(".item-status");
     const number = item.querySelector(".item-num");
-    const dot = box(parent.querySelector(".signal"));
-    const guide = box(item.parentNode).left + .5;
-    if (Math.abs(dot.left + dot.width / 2 - guide) > .5 ||
+    if (box(number).left !== box(worktree.nextElementSibling.querySelector(".signal")).left ||
         number.scrollWidth > number.clientWidth || getComputedStyle(item).fontSize !== "11px")
       result.auditErrors++;
-    if (box(item).left <= box(parent).left || item.scrollWidth > item.clientWidth ||
+    if (box(number).left <= box(parent).left || item.scrollWidth > item.clientWidth ||
         box(item).right > innerWidth || box(item.querySelector(".tree-label")).width < 20 ||
         status.scrollWidth > status.clientWidth || item.dataset.parent !== parent.dataset.key ||
         !item.title.includes(status.textContent)) result.auditErrors++;
   }
-  counts[0].click();
-  if (expanded().length !== 1) result.auditErrors++;
+  // A manual fold survives refreshes and changes of urgency. Siblings stay open.
+  toggles[1].click();
+  for (const row of [quietChat, withRequest]) {
+    renderBranches(row);
+    if (expanded().length !== 3 || toggles[1].getAttribute("aria-expanded") !== "false" ||
+        !toggles[1].isConnected) result.auditErrors++;
+  }
+  toggles[1].click();
+  renderBranches(withRequest);
+  if (expanded().length !== 4 || toggles[1].getAttribute("aria-expanded") !== "true")
+    result.auditErrors++;
   buttons[2].click();
   if (expanded().length || document.querySelector("#summary").textContent !== withHome)
     result.auditErrors++;
@@ -913,6 +940,27 @@ function exercise() {
         result.avatarErrors++;
     }
     delete window.devicePixelRatio;
+  }
+  // A default Bot, upload, dressed portrait, emoji and project share one silhouette.
+  tiles[0].avatarHashes.Orion = "upload";
+  cachePortrait("upload", bitmap);
+  render({ hosts: tiles, ...sessionSummary([
+    ...bots.slice(0, 4).map(r => ({ ...r, bucket: "working" })),
+    { ...projects[0], worktree: "Build", title: "Build", workspaceId: "build" },
+  ]) });
+  for (const tab of [0, 1, 2]) {
+    buttons[tab].click();
+    const frames = [...document.querySelectorAll(tab === 2 ? ".figure > :first-child" : ".t-ava")];
+    if (frames.length !== 5 || !frames.some(f => f.getAttribute("src")?.endsWith("bot.svg")) ||
+        !frames.some(f => f.classList.contains("project-badge")) ||
+        frames.some(f => getComputedStyle(f).borderRadius !== "30%" || box(f).width !== box(f).height) ||
+        // Adjacent grid tracks can differ by one Blink layout unit.
+        spread(frames.map(f => box(f).width)) > 1 / 64) result.avatarErrors++;
+    if (tab === 2) {
+      const card = document.querySelector(".plaza .figure:has(.project-badge)");
+      if (card.querySelector(".tag").textContent !== projects[0].project ||
+          card.querySelector("small").textContent !== "Build") result.auditErrors++;
+    }
   }
   render({ hosts, ...sessionSummary(dressed) });
   if (sheetCache.size || avatarCache.size) result.avatarErrors++;

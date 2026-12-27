@@ -7,7 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [0.1.6] - 2026-12-28
 
 ### Changed
-- Inbox and Courtyard show one entry per active conversation. Open items appear only under their chat in Sessions. All counters count chats and project sessions once.
+- Inbox and Courtyard show one entry per active conversation. In Sessions, open items appear under their chat by default. Use the left arrow to collapse them. All counters count chats and project sessions once.
+- The new default Bot icon shares the rounded corners of other portraits and project badges. Working project cards in Courtyard show the project name above the task or worktree.
 - A request for input wakes its chat and stays visible until the last request is resolved. Missing chats fall back to Home. Linked active workers keep a conversation working. Plans and waiting items remain quiet.
 - Projects use their Orca names, badge colors and local icons. External images fall back to a badge. Shortened courtyard names scroll on hover or keyboard focus unless reduced motion is enabled.
 

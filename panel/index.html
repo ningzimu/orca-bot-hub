@@ -383,6 +383,7 @@
         padding: 0;
         max-width: calc(100% - 2px);
       }
+      .figure > :first-child, .t-ava { border-radius: 30%; }
       .figure > :first-child {
         flex: none;
         width: var(--size);
@@ -393,7 +394,6 @@
       .figure .standee-frame {
         padding: clamp(1px, .18em, 2px);
         object-fit: cover;
-        border-radius: 30%;
         background: var(--glass);
         box-shadow: 0 0 0 1px var(--rim);
       }
@@ -433,7 +433,7 @@
         border-radius: 5px;
         line-height: 1.35;
       }
-      .pavilion .figure > :first-child { outline: 1px solid var(--tone); border-radius: 30%; }
+      .pavilion .figure > :first-child { outline: 1px solid var(--tone); }
       .tick {
         position: absolute;
         top: 0;
@@ -750,7 +750,6 @@
       .t-ava {
         width: 16px;
         height: 16px;
-        border-radius: 50%;
         object-fit: cover;
         flex: none;
       }
@@ -763,7 +762,6 @@
         forced-color-adjust: none;
         pointer-events: none;
       }
-      .figure .portrait { border-radius: 30%; }
       .portrait .glyph {
         font: 72cqw/1 "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
         white-space: nowrap;
@@ -779,7 +777,6 @@
       .portrait .sprite img { position: absolute; max-width: none; top: 0; left: 0; }
       .portrait:has(.face) .base { visibility: hidden; }
       .project-badge {
-        border-radius: 28%;
         box-shadow: inset 0 0 0 1px #0002;
       }
       .project-badge b { font: 650 58cqw/1 system-ui, sans-serif; }
@@ -1025,25 +1022,38 @@
       }
       .tree section { margin: 0; }
       .tree section + section { border-top: 1px solid var(--line); padding-top: 5px; margin-top: 5px; }
-      .tree-row { display: grid; grid-template-columns: 23px minmax(0, 1fr); align-items: center; gap: 1px; min-width: 0; }
-      .tree-row > .disclose { width: 100%; height: 29px; justify-content: center; padding: 0; }
+      .tree { --toggle-width: 23px; --bot-pad: 5px; --avatar-gap: 8px; }
+      .tree-row, .chat-line {
+        display: grid; grid-template-columns: var(--toggle-width) minmax(0, 1fr);
+        align-items: start; min-width: 0;
+      }
+      .tree-row { align-items: center; gap: 1px; }
+      .tree-row > .disclose, .chat-line > .item-toggle { width: 100%; justify-content: center; padding: 0; }
+      .tree-row > .disclose { height: 29px; }
       .tree-row > span.disclose { visibility: hidden; }
       .chev { width: 12px; color: var(--muted); flex: none; transition: transform .12s; }
       [aria-expanded="true"] .chev { transform: rotate(90deg); }
       .tree-label { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; min-width: 0; }
-      .tree { --bot-pad: 5px; }
-      .tree section > .repo { padding-inline-start: calc(6px + var(--bot-pad)); }
-      .tree .bot-link { padding-inline: var(--bot-pad); gap: 8px; font-weight: 550; }
-      .tree .t-ava { width: 20px; height: 20px; border-radius: 6px; object-fit: contain; }
+      .tree .bot-link { padding-inline: var(--bot-pad); gap: var(--avatar-gap); font-weight: 550; }
+      .tree .t-ava { width: 20px; height: 20px; object-fit: contain; }
       .tree .hint { color: var(--muted); font-size: 10.5px; font-weight: 400; white-space: nowrap; }
       .tree .branch {
-        margin: 0 0 3px 11px;
+        /* Center each 1px guide under its parent's disclosure column. */
+        margin: 0 0 3px calc((var(--toggle-width) - 1px) / 2);
         border-left: 1px solid var(--line-strong);
         padding-left: 13px;
       }
       .tree .branch button { min-height: 26px; font-size: 12px; }
       .tree .branch .branch { padding-left: 8px; }
-      .tree .repo { width: 100%; font-weight: 550; }
+      .tree .repo {
+        display: grid; grid-template-columns: var(--toggle-width) minmax(0, 1fr) auto;
+        width: 100%; font-weight: 550; gap: 0; padding-inline-start: 0;
+      }
+      .tree .repo .chev { justify-self: center; }
+      .tree .repo .marks { padding-left: 6px; }
+      .tree section > .repo { grid-template-columns: var(--toggle-width) auto minmax(0, 1fr) auto; }
+      .tree .repo .t-ava { margin-inline: calc(1px + var(--bot-pad)) var(--avatar-gap); }
+      .tree .chat-line .leaf { grid-column: 2; padding-inline-start: 0; }
       .tree .leaf { width: 100%; padding-block: 4px; align-items: flex-start; }
       .tree .leaf .signal { margin-top: 5px; }
       .tree .leaf .tree-label {
@@ -1052,15 +1062,9 @@
       }
       .tree .leaf .hint { margin-left: auto; flex: none; width: auto; max-width: 64px; text-align: right; overflow: hidden; text-overflow: ellipsis; }
       .tree .leaf.working .hint { max-width: 96px; }
-      .tree .chat-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
-      .tree .chat-line + .branch { margin-left: 7.5px; }
-      .tree .branch .item-count, .tree .branch .item-link {
-        color: var(--muted); gap: 4px; white-space: nowrap; font-size: 11px;
+      .tree .branch .item-link {
+        width: 100%; color: var(--muted); gap: 4px; white-space: nowrap; font-size: 11px;
       }
-      .tree .branch .item-count {
-        min-height: 21px; margin-top: 2px; background: var(--wash); padding-inline: 4px;
-      }
-      .tree .item-link { width: 100%; }
       .tree .item-link .tree-label { color: var(--fg); flex: 1; }
       .tree .item-num { flex: none; }
       .tree .item-status {
@@ -1116,8 +1120,7 @@
         #scope { gap: 2px; }
         #scope input { min-width: 70px; padding-inline: 4px; font-size: 11px; }
         #scope button { padding: 3px; font-size: 10.5px; flex: none; }
-        .tree { --bot-pad: 2px; }
-        .tree .bot-link { gap: 4px; }
+        .tree { --bot-pad: 2px; --avatar-gap: 4px; }
         .bot-link .hint { display: none; }
         .bot-link .tree-label { min-width: 52px; }
         .bot-link .marks { gap: 3px; flex: 0 1 auto; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
@@ -1428,16 +1431,20 @@
       }
       function pawn(r) {
         const index = indexOfRow.get(r);
-        const name = r.isBot ? r.name || r.title || ui.session :
-          [projectName(r), r.worktree].filter((v, i, a) => v && a.indexOf(v) === i).join(" · ");
-        const title = esc([label(r.env), name, titleOf(r), names[r.bucket], requestSummary(r),
+        const primary = r.isBot ? r.name || r.title || ui.session : projectName(r);
+        const worktree = !r.isBot && typeof r.worktree === "string" ? r.worktree.trim() : "";
+        const detail = String(titleOf(r) || "").trim();
+        const working = r.bucket === "working";
+        const name = !working && worktree && worktree !== primary ? primary + " · " + worktree : primary;
+        const subtitle = working && [detail, worktree].find(v => v && v !== primary);
+        const title = esc([label(r.env), ...new Set([primary, worktree, detail]), names[r.bucket], requestSummary(r),
           r.ownershipUnknown && ui.ownershipUnknown,
           r.offline ? ui.cached : ""].filter(Boolean).join(" · "));
         return `<div class="pawn ${r.bucket}${name.length > 6 ? " long" : ""}" data-pawn="${index}" data-key="${esc(r.key)}">
 <button class="figure" data-index="${index}" title="${title}" aria-label="${title}">
 ${portrait(r, true)}
 <span class="tag">${r.offline ? `<i title="${ui.cached}"></i>` : ""}<span><bdi>${esc(name)}</bdi></span></span>
-${r.bucket === "working" ? "<small>" + esc(titleOf(r)) + "</small>" : ""}</button>
+${subtitle ? "<small>" + esc(subtitle) + "</small>" : ""}</button>
 ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${ui.clear}" title="${ui.clear}" data-action="clear" data-index="` + index + '">✓</button>' : ""}</div>`;
       }
       // Native ellipsis while idle. Only the overflowing text moves, never
@@ -1726,9 +1733,9 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
       function sessionTree(hosts) {
         const filtering = !!(treeFilter || $("#find").value.trim());
         const runtime = r => r.bucket === "working" && r.started && !r.statusUnknown ? " " + elapsed(r) : "";
-        function disclosure(parts, defaultOpen, expandMatches = true) {
+        function disclosure(parts, defaultOpen = true) {
           const key = JSON.stringify([filtering, ...parts]);
-          const open = treeExpansion.get(key) ?? ((filtering && expandMatches) || defaultOpen);
+          const open = treeExpansion.get(key) ?? (filtering || defaultOpen);
           return { open, attrs: `data-branch="${esc(key)}" aria-expanded="${open}"` };
         }
         function link(r, css, content) {
@@ -1747,11 +1754,15 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         const branch = content => content ? `<div class="branch">${content}</div>` : "";
         function chatNode(r) {
           const n = r.openItems?.length;
-          if (!n) return leaf(r);
-          const { open, attrs } = disclosure(["items", r.key], !!r.input, false);
-          const count = n === 1 ? ui.oneItem : format(ui.itemCount, {n});
-          const toggle = `<button class="item-count" ${attrs} aria-label="${esc(titleOf(r) + " · " + count)}">${chevron}${count}</button>`;
-          const line = `<div class="chat-line" data-node="chat:${esc(r.key)}">${leaf(r)}${toggle}</div>`;
+          let toggle = "", open = false;
+          if (n) {
+            const items = disclosure(["items", r.key]);
+            open = items.open;
+            const count = n === 1 ? ui.oneItem : format(ui.itemCount, {n});
+            const title = esc(titleOf(r) + " · " + count);
+            toggle = `<button class="item-toggle" ${items.attrs} title="${title}" aria-label="${title}">${chevron}</button>`;
+          }
+          const line = `<div class="chat-line" data-node="chat:${esc(r.key)}">${toggle}${leaf(r)}</div>`;
           if (!open) return line;
           const labels = { needs_you: ui.needsYou, in_progress: ui.itemProgress,
             waiting: ui.itemWaiting, planned: ui.itemPlanned };
@@ -1774,7 +1785,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           const children = list.filter(r => r !== home);
           if (home && !inlineHome) children.unshift(home);
           const { open, attrs } = disclosure([device(h), "bot", name],
-            !!home?.openItems?.length || children.some(r => r.input && r.openItems?.length));
+            children.some(r => r.openItems?.length));
           const avatar = portrait(home || list[0]);
           const button = children.length
             ? `<button class="disclose" ${attrs} aria-label="${esc(format(ui.toggle,{name}))}">${chevron}</button>`
@@ -1797,7 +1808,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           const direct = list.filter(r => !r.worktree).map(leaf).join("");
           const branches = groupBy(list.filter(r => r.worktree), r => r.workspaceKey ?? r.workspaceId);
           return header + branch(direct + [...branches].map(([workspaceId, items]) => {
-            const wt = disclosure([device(h), "workspace", workspaceId], true);
+            const wt = disclosure([device(h), "workspace", workspaceId]);
             const name = items[0].worktree;
             return `<button class="repo" ${wt.attrs} title="${esc(name)}">${chevron}${caption(name)}${wt.open ? "" : marks(items)}</button>` +
               (wt.open ? branch(items.map(leaf).join("")) : "");

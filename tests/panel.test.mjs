@@ -213,6 +213,13 @@ function inboxContext() {
   run("mode=3;render(model)");
   return { run, calls, html: () => document.querySelector("main").innerHTML };
 }
+test("the fallback Bot artwork fills a rounded tile without external assets", () => {
+  const svg = readFileSync(new URL("../panel/assets/bot.svg", import.meta.url), "utf8");
+  assert.match(svg, /viewBox="0 0 64 64"/);
+  assert.match(svg, /<rect width="64" height="64" rx="19\.2"/);
+  assert.doesNotMatch(svg, /<(?:image|script|foreignObject)\b|href=|url\((?!#)/i);
+});
+
 test("all views escape emoji text and refuse arbitrary CSS colors and external portrait URLs", () => {
   const { run, html } = inboxContext();
   run(`
@@ -1382,6 +1389,27 @@ test("project names, symbols and safe image badges survive delegation in all vie
   assert.ok(run('requests.every(name => name==="projectIcon")'));
 });
 
+test("the plaza keeps the project on one line and a distinct task or worktree on the next", () => {
+  const { run, html } = inboxContext();
+  run(`
+    mode = COURTYARD;
+    const project = { env:"local", key:"p", project:"Example", worktree:"Feature",
+      title:"Feature", bucket:"working", workspaceId:"w" };
+    model.rows = [project];
+    render(model);
+  `);
+  for (const [title, second] of [["Feature", "Feature"], ["Build", "Build"], ["Example", "Feature"]]) {
+    run("project.title=" + JSON.stringify(title) + ";render(model)");
+    assert.match(html(), /<bdi>Example<\/bdi>/);
+    assert.ok(html().includes("<small>" + second + "</small>"));
+    assert.match(html(), /class="figure"[^>]+title="[^"]*Feature/);
+  }
+  run("project.worktree='Example';render(model)");
+  assert.doesNotMatch(html(), /<small>Example<\/small>/);
+  run("project.worktree='Feature';project.bucket='idle';render(model)");
+  assert.match(html(), /<bdi>Example · Feature<\/bdi>/);
+});
+
 test("the default lawn deduplicates by host and worktree without collapsing active sessions", () => {
   const { run, html } = inboxContext();
   run(`
@@ -1457,8 +1485,8 @@ test("only Sessions discloses item labels, with chat-only counts and stable pare
     if (view !== "TREE") assert.doesNotMatch(html(), /item-link|#2[1-4]|Decision|Pending|Processing|Draft/);
   }
   assert.match(html(), /主对话.*3 项.*Design.*1 项.*#24.*Decision.*待拍板/s);
-  assert.doesNotMatch(html(), /#21|#22|#23/);
-  await run('clickNode({branch:JSON.stringify([false,"items","home"])})');
+  assert.doesNotMatch(html(), /item-count|>\d+ 项<\/button>/);
+  assert.equal((html().match(/class="item-toggle"[^>]*aria-expanded="true"[^>]*><svg[^>]*class="chev"/g) || []).length, 2);
   assert.equal((html().match(/class="item-link /g) || []).length, 4);
   assert.equal((html().match(/data-key=/g) || []).length, 2);
   assert.match(html(), /#21.*&lt;Draft&gt;.*计划中.*#22.*等待中.*#23.*进行中/s);
@@ -1474,9 +1502,13 @@ test("only Sessions discloses item labels, with chat-only counts and stable pare
   }
   await run('clickNode({branch:JSON.stringify([false,"items","home"])}, true)');
   assert.doesNotMatch(html(), /#21|#22|#23/);
+  assert.match(html(), /#24/);
+  assert.equal(run("$('#summary').innerHTML"), stats);
+  await run('clickNode({branch:JSON.stringify([false,"items","home"])})');
+  assert.equal((html().match(/class="item-link /g) || []).length, 4);
 });
 
-test("A-P1-4 automatic expansion follows item urgency until explicitly overridden", async () => {
+test("A-P1-4 even quiet side chat items open by default and only manual choices persist", async () => {
   const { run, html } = inboxContext();
   run(`
     mode = TREE;
@@ -1495,16 +1527,19 @@ test("A-P1-4 automatic expansion follows item urgency until explicitly overridde
   `);
   for (const needed of [false, true, false, true]) {
     run("updateRequest(" + needed + ")");
-    assert.equal(html().includes("item-link"), needed);
+    assert.match(html(), /class="chat-line"[^>]*><button class="item-toggle".*?<\/button><button class="leaf .*?item-link/s);
     assert.equal(run("treeExpansion.size"), 0);
   }
   await run('choose(["items","s"], true)');
   run("updateRequest(false);updateRequest(true)");
   assert.doesNotMatch(html(), /item-link/);
-  assert.match(html(), /item-count/);
+  assert.match(html(), /class="item-toggle"[^>]*aria-expanded="false"/);
+  await run('choose(["items","s"], false)');
+  run("updateRequest(false)");
+  assert.match(html(), /item-link/);
   await run('choose(["local","bot","N0"], true)');
   run("updateRequest(false);updateRequest(true)");
-  assert.doesNotMatch(html(), /item-count/);
+  assert.doesNotMatch(html(), /item-toggle|item-link/);
   assert.equal(run("treeExpansion.size"), 2);
 });
 

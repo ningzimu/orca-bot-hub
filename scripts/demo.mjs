@@ -46,9 +46,9 @@ const views = {
   tree: {
     en: [
       "Session tree",
-      "Expand a chat to see its open items.<br>Pick a project to see its worktrees.",
+      "See open items under each chat.<br>Use the left arrow to fold the list.",
     ],
-    "zh-CN": ["会话树", "展开对话查看未完成事项，<br>展开项目直达每个工作树。"],
+    "zh-CN": ["会话树", "未完成事项默认展开，<br>点对话左侧的箭头即可收起。"],
   },
   courtyard: {
     en: [

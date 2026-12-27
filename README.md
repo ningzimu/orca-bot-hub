@@ -23,7 +23,7 @@ https://github.com/user-attachments/assets/f8b88a66-28c7-4f8e-8821-a19d9e3731e0
 - **Stop tab-hopping just to see who finished**
   When multiple bots and project worktrees are running—often split across a work laptop and a home machine—it is easy to miss who is blocked waiting on your decision or who hit an error. **Inbox** floats everything that needs you to the top while active and finished sessions stay tucked underneath, so you can clear your queue down to `Inbox Zero`.
 - **Jump straight back into context without digging**
-  **Sessions** groups chats and project worktrees by machine. Expand a conversation to see its open Orca items. Bot Hub remembers your machine and scope the next time you open the sidebar.
+  **Sessions** groups chats and project worktrees by machine. Open Orca items appear under their chats by default. Bot Hub remembers your machine and scope the next time you open the sidebar.
 - **Clean up old side chats without killing live work**
   Finished side chats pile up fast, yet closing them by hand feels risky. Right-click to close a single side chat right away, or sweep chats older than 3 or 7 days after confirming a summary dialog showing the machine, bot, age threshold, and count. Active or waiting chats are automatically protected, and Orca always preserves history so you can reopen any chat later.
 - **Glance at the whole picture without missing urgent alerts**
@@ -84,7 +84,7 @@ All three views share a machine filter, a scope switch (`All` / `Bots` / `Projec
 
 </details>
 
-- **Bot → chat → open items.** Click the count beside a chat to see item numbers, titles and statuses. Requests for input expand by default. Click an item to open its chat. Items with no available chat appear under that bot’s Home chat. If Home is unavailable too, a warning directs you to Orca Items.
+- **Bot → chat → open items.** Each chat shows its open items by default, with their numbers, titles and statuses. Use the arrow on the left to collapse or expand the list, just as you would for a worktree. Click an item to open its chat. Items with no available chat appear under that bot’s Home chat. If Home is unavailable too, a warning directs you to Orca Items.
 - **Recognize projects** by their Orca names, colors and local icons across all views. A project with an external image uses a colored badge. Bot Hub never downloads the image.
 - **One-click focus across machines**: Click any local chat or terminal to jump right to it. For paired machines, Bot Hub focuses remotely when possible—or opens the mirrored workspace locally with a bottom preview bar (snippet + short ID) so you can spot the exact tab.
 - **Safe side-chat cleanup** *(requires Orca `1.4.321+` on both machines)*: Right-click a side chat to close it directly, or right-click a bot header to sweep chats older than **3 days** or **7 days** after confirming a summary dialog. Active, waiting, and home chats are protected automatically, and closed chats remain reopenable in Orca's history.
