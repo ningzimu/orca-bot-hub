@@ -35,7 +35,9 @@ The [English](../README.md) and [Simplified Chinese](../README.zh-CN.md) videos 
 
 ## Synthetic Demo Pipeline (Bilingual)
 
-Both the English set (`docs/`, used by `README.md` and `orca-plugin.json`) and the Simplified Chinese set (`docs/zh-CN/`, used exclusively by `README.zh-CN.md` so `orca-plugin.json` stays within its 6-screenshot catalog cap) are produced without connecting to Orca, paired hosts, or SSH:
+Both the English set (`docs/`, used by `README.md` and `orca-plugin.json`) and the Simplified Chinese set (`docs/zh-CN/`, used exclusively by `README.zh-CN.md` so `orca-plugin.json` stays within its 6-screenshot catalog cap) are produced without connecting to Orca, paired hosts, or SSH.
+
+The 0.1.6 refresh renders all 14 previews with synthetic requests, expandable chat items and project badges. The seven small project symbols are original inline strokes in `panel/index.html` selected by name. No user project artwork or remote icon files are bundled.
 
 1. `tests/fixtures/demo.mjs` defines a frozen timestamp, fictional hosts (`Local` and `Studio` in English; `本机` and `工作室` in Simplified Chinese), fictional bots (`Atlas`, `Nova`, `Pulse`, `Reed`, `Echo`, `Fern`, `Orbit`), sample projects (`sample-api`, `sample-web`) with git worktrees/branches (`cache`, `search`), localized synthetic titles/snippets, and canvas-drawn geometric portraits.
 2. `scripts/demo.mjs` renders the real `panel/index.html` inside an isolated headless Chrome/Chromium profile with strict Content-Security-Policy (`connect-src 'none'`), encodes with `cwebp -metadata none -sharp_yuv`, and asserts exact `1600 × 1000` dimensions, single-chunk VP8 format (no EXIF, XMP, ICC, or personal metadata), and size limits.

@@ -62,7 +62,7 @@ test("inbox, tree and courtyard with scoped search render untrusted names as tex
     ctx.person = { name, isBot: true };
     assert.match(runInNewContext("portrait(person)", ctx), /bot.svg/);
   }
-  assert.match(html(), /terminal.svg/);
+  assert.match(html(), /project-badge/);
   assert.doesNotMatch(html(), /<Bot>/);
   for (const mode of [0, 3, 4]) {
     runInNewContext("mode=" + mode + ";$('#find').value='task';render()", ctx);
@@ -89,7 +89,7 @@ test("inbox, tree and courtyard with scoped search render untrusted names as tex
       ctx,
     );
     assert.match(html(), /bot.svg/);
-    assert.doesNotMatch(html(), /terminal.svg/);
+    assert.doesNotMatch(html(), /project-badge/);
   }
   // A new Bot can have a custom portrait. An empty online host is still selectable.
   const fakePng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
@@ -398,7 +398,7 @@ test("quick actions and the context menu agree on triage across live and quiet s
     [{ bucket: "working", snoozedUntil }, ["pin", "wake"]],
     [{ bucket: "idle", snoozedUntil }, ["pin", "wake", "settle"]],
     [{ bucket: "idle", settled: true }, ["pin", "later", "unsettle"]],
-    [{ bucket: "idle", planned: true }, ["pin", "later", "settle"]],
+    [{ bucket: "idle", reactivated: true }, ["pin", "later", "settle"]],
     ...["review", "viewed", "interrupted"].map(bucket => [
       { bucket }, ["pin", "later", "settle"],
     ]),
@@ -525,7 +525,7 @@ test("only explicit side chats have close, only tree Bot groups have bulk cleanu
     };
     const pressCtx = ctx => document.onclick({target:{closest:s => s === "[data-ctx]" ? {dataset:{ctx}} : null}});
   `);
-  for (const patch of ["home:true", "home:undefined", "item:true", "isBot:false", "isBot:false,delegatedFrom:'A'"])
+  for (const patch of ["home:true", "home:undefined", "isBot:false", "isBot:false,delegatedFrom:'A'"])
     assert.doesNotMatch(run("ctx({...side," + patch + "})"), /关闭旁聊|旧旁聊/);
   for (const mode of [3, 4]) {
     assert.match(run("mode=" + mode + ";ctx(side)"), /<hr><button[^>]*data-ctx="close".*关闭旁聊/);
@@ -665,8 +665,7 @@ test("only confirmed local focus marks reviewed, partial jumps explain the targe
   assert.equal(run("sent.map(x=>x.op).join()"), "open");
   await run("receipt.focusedLocal=true; openRow(target)");
   assert.equal(run("sent.map(x=>x.op).join()"), "open,open,view");
-  await run('openRow({...target, item:true, chatId:"b"})');
-  assert.equal(run("sent.at(-2).expectedChatId"), "b");
+  assert.equal(run("sent.at(-2).key"), run("target.key"));
 });
 
 test("rapid clicks dispatch immediately and stale replies cannot replace the highlight or preview", async () => {
@@ -689,7 +688,7 @@ test("rapid clicks dispatch immediately and stale replies cannot replace the hig
   assert.equal(run("$('#preview').hidden"), true);
 });
 
-test("Sample item #42 and its linked design chat keep distinct row keys and the exact target", async () => {
+test("requests use the exact linked chat in every view, including same-title side chats", async () => {
   const { run, html } = inboxContext();
   run(`
     const envName = "node-c";
@@ -698,8 +697,8 @@ test("Sample item #42 and its linked design chat keep distinct row keys and the 
     model.rows = [
       {...bot, key:"home",id:"demoHome",home:true,title:"Home"},
       {...bot, key:"old",id:"demoOld1",shortId:"demoOld1",title:"Design"},
-      {...bot, key:"side",id:"demoSide",shortId:"demoSide",title:"Design"},
-      {...bot, key:"todo",id:"demoItem",isBot:false,item:true,chatId:"demoSide",chatTitle:"Design",title:"#42 · 更新示例页面"}
+      {...bot, key:"side",id:"demoSide",shortId:"demoSide",title:"Design",bucket:"needs_you",
+        input:{text:"Review draft?",count:2},reply:"Old reply"}
     ];
     const sent = [];
     api.request = async (_, p) => {
@@ -708,17 +707,18 @@ test("Sample item #42 and its linked design chat keep distinct row keys and the 
     };
     render(model);
   `);
-  assert.match(html(), /Atlas · #42 · 更新示例页面/);
   assert.match(html(), /demoSide · Design/);
-  for (const key of ["home", "todo", "side", "old"]) {
-    await run(`inboxClick(rows.find(r=>r.key==="${key}"))`);
-    assert.equal(run("sent.at(-1).key"), key);
-    assert.equal(
-      run("sent.at(-1).expectedChatId"),
-      key === "todo" ? "demoSide" : undefined,
-    );
+  assert.doesNotMatch(html(), /Old reply/);
+  for (const view of ["INBOX", "TREE", "COURTYARD"]) {
+    run('mode='+view+';$("#find").value="Review draft";render()');
+    assert.equal(run("rows.length"), 1);
+    assert.match(html(), /2 条待拍板 · Review draft/);
+    await run("openRow(rows[0])");
+    assert.equal(run("sent.at(-1).key"), "side");
   }
-  assert.equal(run("sent.map(p=>p.op).join()"), "open,open,open,open");
+  run('$("#find").value="";mode=COURTYARD;render()');
+  assert.equal((html().match(/data-pawn=/g) || []).length, 3);
+  assert.equal(run("sent.map(p=>p.op).join()"), "open,open,open");
   assert.doesNotMatch(String(run("$('#toast').textContent")), /未确认本机标签/);
 });
 
@@ -853,8 +853,9 @@ test("real worker status bar, shared header, inbox totals and visible rows agree
   run(
     "mode=3;scope='project';$('#machines').onchange({target:{value:'local'}})",
   );
-  assert.match(html(), /新完成 · 6（匹配 5）/);
-  assert.match(html(), /工作中 · 3（匹配 2）/);
+  assert.match(html(), /新完成 · 5/);
+  assert.match(html(), /工作中 · 2/);
+  assert.doesNotMatch(html(), /匹配/);
   assert.match(run("$('#summary').innerHTML"), /工作中 · 2.*完工未读 · 5/);
   assert.match(status, /待阅 6 · 工作中 3/);
 });
@@ -1081,7 +1082,7 @@ test("toolbar counts follow scope, stable host and search, independent of status
     model.rows = model.hosts.flatMap(h => statuses.flatMap((bucket, index) => [true,false].map(isBot => ({
       key: h.env + bucket + isBot, id:h.env + bucket + isBot,
       env:h.env,envId:device(h),bucket,
-      isBot:isBot && index!==2,item:isBot && index===2,
+      isBot,
       title:index%2 ? "result" : "other",name:isBot ? "Atlas" : "Repo"
     }))));
     model.inboxIdle = model.rows.filter(r=>r.bucket === "idle");
@@ -1106,7 +1107,7 @@ test("toolbar counts follow scope, stable host and search, independent of status
     await run("select({scope:'" + scope + "'})");
     check([2, 2, 2, 2, 2, 2]);
     assert.equal(
-      run("rows.every(r => !!(r.isBot || r.item) === (scope==='bot'))"),
+      run("rows.every(r => !!r.isBot === (scope==='bot'))"),
       true,
     );
   }
@@ -1342,4 +1343,132 @@ test("P1-06 working and waiting side chats have a disabled close action, includi
     );
   }
   assert.equal(calls.length, 1); // initial state request only
+});
+
+test("project names, symbols and safe image badges survive delegation in all views", async () => {
+  const { run, html } = inboxContext();
+  run(`
+    const picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+    const requests = [];
+    api.request = async (method, params) => {
+      requests.push(method);
+      return { url: params.hash === "img" ? picture : "https://example.invalid/icon.png" };
+    };
+    model.rows = [
+      { color:"#125566", symbol:"layers" }, { hash:"img" },
+      { emoji:"🌱" }, { symbol:"unknown",color:"#335566" },
+      { hash:"external", color:"red;background:url(bad)" }, {},
+    ].map((projectIcon, i) => ({
+      env:"local", key:"p"+i, id:"p"+i, project:"Example"+i, projectId:"r"+i,
+      name:"agent", title:"Draft", related:true, delegatedFrom:"Bot", bucket:"working",
+      workspaceId:"ws"+i, projectIcon,
+    }));
+    render(model);
+  `);
+  await new Promise(resolve => setImmediate(resolve));
+  for (const view of ["INBOX", "TREE", "COURTYARD"]) {
+    run("mode="+view+";render()");
+    for (let i = 0; i < 6; i++) assert.ok(html().includes("Example"+i));
+    assert.match(html(), /project-badge.*#125566.*<svg/s);
+    assert.match(html(), /data:image\/png;base64/);
+    assert.match(html(), /🌱/);
+    assert.match(html(), /#335566.*<b>E<\/b>/s);
+    assert.doesNotMatch(html(), /https:|url\(bad\)|>协作任务<\/span>/);
+    if (view === "COURTYARD") assert.equal((html().match(/data-pawn=/g) || []).length, 6);
+  }
+  assert.ok(run('requests.every(name => name==="projectIcon")'));
+});
+
+test("the default lawn deduplicates by host and worktree without collapsing active sessions", () => {
+  const { run, html } = inboxContext();
+  run(`
+    mode=COURTYARD;scope="project";
+    model.hosts.push({env:"paired",names:[],online:true});
+    const base = {env:"local",project:"Atlas",name:"ws",title:"Draft",workspaceId:"w",bucket:"idle"};
+    model.rows = [
+      {key:"old",related:true,workspaceId:"old"},
+      {key:"closed",resting:true,workspaceId:"closed"},
+      {key:"child",delegatedFrom:"Demo",workspaceId:"child"},
+      {key:"ready",workspaceId:"free",updated:20}, {key:"dup",workspaceId:"free",updated:10},
+      {key:"elsewhere",workspaceId:"free",env:"paired"}, {key:"busy"},
+      {key:"active1",bucket:"working",related:true,resting:true}, {key:"active2",bucket:"working"},
+    ].map(row=>({...base,...row}));
+    render(model);
+  `);
+  assert.equal(run('rows.map(r=>r.key).sort().join()'), "active1,active2,elsewhere,ready");
+  assert.match(html(), /青青草坪 · 就绪<b>2<\/b>/);
+  assert.match(run("$('#summary').innerHTML"), /空闲 · 7/);
+  assert.equal(run('treeFilter="idle";render();rows.length'), 7);
+  assert.equal(run('treeFilter="";mode=TREE;render();rows.length'), 9);
+  assert.equal(run('mode=COURTYARD;$("#find").value="Draft";render();rows.length'), 4);
+});
+
+test("changing machine or scope keeps Zero and counts only this view before a targeted search", () => {
+  const { run, html } = inboxContext();
+  run(`
+    model.hosts.push({ env:"other", online:true, names:["Nova"] });
+    const project = {env:"local",project:"Draft",bucket:"working",title:"Build"};
+    model.rows=[
+      {...project, key:"run"}, {...project, key:"later", snoozedUntil:Date.now()+60000},
+      ...Array.from({length:21}, (_,i)=>({...project,key:"done"+i,bucket:"idle"})),
+      {env:"other",key:"bot",isBot:true,name:"Nova",bucket:"working"}
+    ];
+  `);
+  for (const filter of ["scope='project'", "scope='all';env='local'", "scope='project';env='local'"]) {
+    run(filter + ";render(model)");
+    assert.match(html(), /Inbox Zero[\s\S]*工作中 · 1[\s\S]*稍后处理 · 1[\s\S]*已搞定 · 21/);
+    assert.doesNotMatch(html(), /inbox-dock flat|匹配|settled-row/);
+  }
+  run('treeFilter="idle";render()');
+  assert.match(html(), /inbox-dock flat/);
+  assert.doesNotMatch(html(), /Inbox Zero/);
+  run('treeFilter="";$("#find").value="Build";render()');
+  assert.match(html(), /inbox-dock flat/);
+  assert.doesNotMatch(html(), /Inbox Zero/);
+});
+
+test("only Sessions discloses item labels, with chat-only counts and stable parent navigation", async () => {
+  const { run, calls, html } = inboxContext();
+  run(`
+    const botRow = { name:"N0", isBot:true, env:"local", related:true };
+    model.rows = [
+      { ...botRow, key:"home", id:"h", home:true, bucket:"idle", openItems:[
+        {number:21, title:"<Draft>", status:"planned"},
+        {number:22, title:"Pending", status:"waiting"},
+        {number:23, title:"Processing", status:"in_progress"}] },
+      { ...botRow, key:"side", id:"s", title:"Design", bucket:"needs_you",
+        input:{count:1,text:"Review?"}, openItems:[
+          {number:24, title:"Decision", status:"needs_you"}] },
+    ];
+    function clickNode(dataset, expanded = false) {
+      const b = {dataset, getAttribute:()=>String(expanded),closest:()=>null};
+      return document.onclick({target:{closest:s=>s.startsWith("button,")?b:null}});
+    }
+    render(model);
+  `);
+  const stats = run("$('#summary').innerHTML");
+  for (const view of ["INBOX", "COURTYARD", "TREE"]) {
+    run("mode=" + view + ";render()");
+    assert.equal(run("rows.length"), 2);
+    assert.equal(run("$('#summary').innerHTML"), stats);
+    if (view !== "TREE") assert.doesNotMatch(html(), /item-link|#2[1-4]|Decision|Pending|Processing|Draft/);
+  }
+  assert.match(html(), /主对话.*3 项.*Design.*1 项.*#24.*Decision.*待拍板/s);
+  assert.doesNotMatch(html(), /#21|#22|#23/);
+  await run('clickNode({branch:JSON.stringify([false,"items","home"])})');
+  assert.equal((html().match(/class="item-link /g) || []).length, 4);
+  assert.equal((html().match(/data-key=/g) || []).length, 2);
+  assert.match(html(), /#21.*&lt;Draft&gt;.*计划中.*#22.*等待中.*#23.*进行中/s);
+  assert.doesNotMatch(html(), /<Draft>/);
+  assert.equal(run("$('#summary').innerHTML"), stats);
+  const parents = [...html().matchAll(/data-parent="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(parents, ["home", "home", "home", "side"]);
+  run("model.rows.reverse();render(model)");
+  for (const parent of parents) {
+    await run(`clickNode({parent:${JSON.stringify(parent)}})`);
+    assert.equal(calls.at(-1).key, parent);
+    assert.equal(calls.at(-1).op, "open");
+  }
+  await run('clickNode({branch:JSON.stringify([false,"items","home"])}, true)');
+  assert.doesNotMatch(html(), /#21|#22|#23/);
 });

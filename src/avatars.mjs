@@ -79,6 +79,44 @@ function thumbnails({ Image = globalThis.Bun?.Image, platform = process.platform
   });
 }
 
+// Only keep display metadata. Repo icons may be external URLs. Never resolve
+// them, interpret paths or accept markup from a paired machine.
+export function createProjectCatalog(options = {}) {
+  const thumbnail = thumbnails({ platform: "", ...options });
+  return async (repos, signal) => {
+    const projects = new Map(), images = new Map();
+    await Promise.all(repos.map(async (repo) => {
+      if (!repo || typeof repo.id !== "string" || !repo.id ||
+          repo.hostId?.startsWith("runtime:")) return;
+      const icon = {}, source = repo.repoIcon;
+      if (typeof repo.badgeColor === "string" && /^#[a-f0-9]{6}$/i.test(repo.badgeColor))
+        icon.color = repo.badgeColor;
+      const name = typeof repo.displayName === "string" && repo.displayName.trim();
+      projects.set(repo.id, { name, icon });
+      if (source?.type === "lucide" && typeof source.name === "string" &&
+          /^[a-z-]{1,40}$/i.test(source.name))
+        icon.symbol = source.name.toLowerCase().replaceAll("-", "");
+      if (source?.type === "emoji") {
+        const glyph = source.emoji ?? source.value;
+        if (typeof glyph === "string" && glyph.length <= 32 &&
+            /^\p{Extended_Pictographic}[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D]*$/u.test(glyph))
+          icon.emoji = glyph;
+      }
+      if (source?.type !== "image" || typeof source.src !== "string" ||
+          source.src.length > 4 * Math.ceil(maxInput / 3) + 32) return;
+      const match = /^data:(image\/(?:png|jpeg|webp));base64,([a-z0-9+/]+={0,2})$/i.exec(source.src);
+      if (!match) return;
+      const bytes = Buffer.from(match[2], "base64");
+      if (mime(bytes) !== match[1].toLowerCase() || bytes.toString("base64") !== match[2]) return;
+      const image = await thumbnail(bytes, signal);
+      if (!image || signal.aborted) return;
+      icon.hash = "project:" + digest(image.url);
+      images.set(icon.hash, image.url);
+    }));
+    return { projects, images };
+  };
+}
+
 // Avoid sending unrelated bot settings across SSH. Only a base64-encoded
 // directory argument is variable. Configured null never revives an old file.
 const remoteRead = String.raw`import base64,json,os,sys

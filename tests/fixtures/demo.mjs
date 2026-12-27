@@ -55,7 +55,15 @@ export function demo(lang = "en") {
       ? "先给测试组发哪一个构建版本？"
       : "Which build should we send to the testers?",
     2,
-    { pinned: true, pinnedAt: now },
+    {
+      pinned: true, pinnedAt: now,
+      openItems: [
+        { number: 18, title: zh ? "选择测试版本" : "Choose a test build", status: "needs_you" },
+        { number: 17, title: zh ? "确认发布窗口" : "Confirm release window", status: "needs_you" },
+      ],
+      input: { count: 2, text: zh ? "先给测试组发哪一个构建版本？" :
+        "Which build should we send to the testers?" },
+    },
   );
   session(
     studio,
@@ -129,6 +137,9 @@ export function demo(lang = "en") {
     session(local, name, "working", title, reply, minutes, {
       isBot: false,
       project: name,
+      projectIcon: branch === "cache"
+        ? { color: "#167361", symbol: "layers" }
+        : { color: "#3b60b9", symbol: "code" },
       workspaceId: "demo-" + branch,
       worktree: branch,
       branch,

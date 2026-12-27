@@ -277,3 +277,45 @@ test("opt-in SSH returns only avatar fields and uploads through the same thumbna
     assert.match(args.at(-1), /"avatar","avatarColor","avatarOutfit"/);
   }
 });
+
+test("project icons only accept inline raster images, safe symbols and colors", async (t) => {
+  const { createProjectCatalog } = await import("../src/avatars.mjs");
+  t.mock.method(globalThis, "fetch", () => assert.fail("external image request"));
+  const source = "data:image/png;base64," + png().toString("base64");
+  const encodes = [];
+  class Image {
+    constructor(bytes) { assert.ok(bytes.equals(png())); }
+    resize(...args) { encodes.push(args); return this; }
+    webp() { return this; }
+    toBuffer() { return webp("preview"); }
+  }
+  const icons = [
+    { type: "image", src: source },
+    { type: "image", src: "https://example.invalid/icon.png" },
+    { type: "image", src: "data:image/svg+xml;base64,PHN2Zy8+" },
+    { type: "image", src: source.replace("png", "jpeg") },
+    { type: "image", src: "data:image/png;base64,ZmFrZQ==" },
+    { type: "image", src: "file:///demo/icon.png" },
+    { type: "image", src: source + "!" },
+    { type: "lucide", name: "Layers" },
+    { type: "lucide", name: "x\" onerror=bad" },
+    { type: "emoji", value: "🌱" },
+    { type: "emoji", value: "<script>" },
+    null,
+  ];
+  const { projects, images } = await createProjectCatalog({ Image })(
+    icons.map((repoIcon, i) => ({
+      id: "r" + i, displayName: "Example", repoIcon,
+      badgeColor: i === 1 ? "#123456" : "#000;url(bad)",
+    })), new AbortController().signal,
+  );
+  assert.deepEqual(encodes, [[128, 128, { fit: "inside" }]]);
+  assert.equal(images.size, 1);
+  assert.equal(images.get(projects.get("r0").icon.hash), dataUrl(webp("preview")));
+  assert.deepEqual(projects.get("r1").icon, { color: "#123456" });
+  assert.deepEqual(projects.get("r7").icon, { symbol: "layers" });
+  assert.deepEqual(projects.get("r9").icon, { emoji: "🌱" });
+  for (const i of [2, 3, 4, 5, 6, 8, 10, 11])
+    assert.deepEqual(projects.get("r" + i).icon, {});
+  assert.equal(globalThis.fetch.mock.callCount(), 0);
+});

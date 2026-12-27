@@ -46,9 +46,9 @@ const views = {
   tree: {
     en: [
       "Session tree",
-      "Find each bot on its own machine.<br>Expand a project to see its worktrees.",
+      "Expand a chat to see its open items.<br>Pick a project to see its worktrees.",
     ],
-    "zh-CN": ["会话树", "按机器找到每个 Bot，<br>展开项目直达每个工作树。"],
+    "zh-CN": ["会话树", "展开对话查看未完成事项，<br>展开项目直达每个工作树。"],
   },
   courtyard: {
     en: [
@@ -89,6 +89,7 @@ function frame(view, menu, lang) {
       mode = tabs[${viewNames.indexOf(view)}];
       for (const host of sample.hosts)
         treeExpansion.set(JSON.stringify([false,host.envId,"bot","Atlas"]),true);
+      treeExpansion.set(JSON.stringify([false,"local","project","sample-web"]), false);
       render(sample);
       if (${menu}) {
         const echo = rows.find(r => r.name === "Echo" && r.bucket === "interrupted");

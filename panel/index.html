@@ -776,12 +776,13 @@
       }
       .portrait .sprite img { position: absolute; max-width: none; top: 0; left: 0; }
       .portrait:has(.face) .base { visibility: hidden; }
-      .t-proj {
-        font-size: 12px;
-        line-height: 1;
-        flex: none;
-        opacity: 0.72;
+      .project-badge {
+        border-radius: 28%;
+        box-shadow: inset 0 0 0 1px #0002;
       }
+      .project-badge b { font: 650 58cqw/1 system-ui, sans-serif; }
+      .project-badge svg { width: 72%; height: 72%; }
+      .project-badge .bitmap { object-fit: contain; }
       .t-title strong {
         flex: 1;
         min-width: 0;
@@ -1039,7 +1040,6 @@
       .tree .branch button { min-height: 26px; font-size: 12px; }
       .tree .branch .branch { padding-left: 8px; }
       .tree .repo { width: 100%; font-weight: 550; }
-      .repo-icon { width: 15px; color: var(--muted); flex: none; }
       .tree .leaf { width: 100%; padding-block: 4px; align-items: flex-start; }
       .tree .leaf .signal { margin-top: 5px; }
       .tree .leaf .tree-label {
@@ -1048,6 +1048,19 @@
       }
       .tree .leaf .hint { margin-left: auto; flex: none; width: auto; max-width: 64px; text-align: right; overflow: hidden; text-overflow: ellipsis; }
       .tree .leaf.working .hint { max-width: 96px; }
+      .tree .chat-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+      .tree .item-count, .tree .item-link {
+        color: var(--muted); gap: 4px; white-space: nowrap; font-size: 11px;
+      }
+      .tree .item-count { background: var(--wash); padding-inline: 4px; }
+      .tree .item-link { width: 100%; }
+      .tree .item-link .tree-label { color: var(--fg); }
+      .tree .item-num { max-width: 28%; overflow: hidden; text-overflow: ellipsis; }
+      .tree .item-status {
+        margin-left: auto; flex: none; font-size: 10.5px; border-radius: 4px;
+        padding: 1px 4px; background: color-mix(in srgb, var(--tone) 13%, transparent);
+        color: var(--fg);
+      }
       .garden-empty { position: absolute; z-index: 1; left: 50%; top: 44%; transform: translateX(-50%); background: var(--glass); color: var(--text); padding: 4px 8px; white-space: nowrap; border-radius: 10px; }
       .tree { font-variant-numeric: tabular-nums; }
       .tree .cnt { color: var(--muted); background: var(--wash); flex: none; }
@@ -1256,6 +1269,8 @@
           for (const hash of Object.values(host.avatarHashes || {})) keep.add(hash);
           for (const url of Object.values(host.avatars || {})) keep.add(url);
         }
+        for (const row of [...data.rows, ...(data.inboxIdle || [])])
+          if (row.projectIcon?.hash) keep.add(row.projectIcon.hash);
         retainAvatars(keep);
       }
       window.addEventListener?.("pagehide", () => {
@@ -1343,10 +1358,46 @@
           patch(slot, html);
         });
       }
+      // Fixed local paths only. A repository can select a symbol, never supply SVG.
+      const projectShapes = new Map([
+        ["layers", "M2 7 12 2l10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5"],
+        ["folder", "M3 5h7l2 3h9v12H3z"],
+        ["code", "m7 7-5 5 5 5 M17 7l5 5-5 5 M14 4l-4 16"],
+        ["terminal", "m4 5 7 7-7 7 M12 19h8"],
+        ["box", "M3 7 12 2l9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10"],
+        ["database", "M3 6a9 4 0 1 0 18 0 9 4 0 1 0-18 0v12c0 5 18 5 18 0V6 M3 12c0 5 18 5 18 0"],
+        ["star", "m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z"],
+      ]);
+      const projectName = r => r.project || r.name || r.worktree || r.title || ui.project;
+      function projectBadge(r, garden) {
+        const {color, symbol, emoji, hash} = r.projectIcon || {};
+        const name = projectName(r);
+        const palette = ["#3864ab", "#6656ac", "#ab5141", "#17736a", "#875171", "#496e40"];
+        const bg = typeof color === "string" && /^#[a-f0-9]{6}$/i.test(color) ? color :
+          palette[Array.from(name).reduce((n, c) => (n * 31 + c.codePointAt(0)) % palette.length, 0)];
+        const [red, green, blue] = bg.slice(1).match(/../g).map(c => parseInt(c, 16));
+        const fg = red * .299 + green * .587 + blue * .114 > 146 ? "#141923" : "#fff";
+        const path = projectShapes.get(symbol);
+        const glyph = emoji ? `<span class="glyph">${esc(emoji)}</span>` : path
+          ? `<svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" fill="none"><path d="${path}"/></svg>`
+          : `<b>${esc(graphemes.segment(name.trim()).containing(0)?.segment.toUpperCase())}</b>`;
+        const src = hash && avatarCache.get(hash)?.url;
+        if (hash && !src && !avatarLoading.has(hash)) {
+          avatarLoading.add(hash);
+          const envId = device(r);
+          request("projectIcon", {envId, hash}).then(res => {
+            if (hostById.has(envId) && [...data.rows, ...(data.inboxIdle || [])].some(
+              item => device(item) === envId && item.projectIcon?.hash === hash
+            ) && cachePortrait(hash, res)) render();
+          }).catch(() => {}).finally(() => avatarLoading.delete(hash));
+        }
+        return `<span aria-hidden="true" class="portrait project-badge ${garden ? "" : "t-ava"}" style="background-color:${bg};color:${fg}">${src
+          ? `<img class="bitmap" alt="" data-fallback="./assets/terminal.svg" src="${esc(src)}">` : glyph}</span>`;
+      }
       function portrait(r, garden = false) {
-        const bot = r.isBot || r.item;
-        const info = bot && data.preferCustomAvatar !== false && avatarOf(r);
-        const fallback = bot ? "./assets/bot.svg" : "./assets/terminal.svg";
+        if (!r.isBot) return projectBadge(r, garden);
+        const info = data.preferCustomAvatar !== false && avatarOf(r);
+        const fallback = "./assets/bot.svg";
         const css = garden ? (info ? "standee-frame" : "") : "t-ava";
         if (!info?.color)
           return `<img class="${css}" alt="" data-fallback="${fallback}" src="${esc(info?.url || fallback)}">`;
@@ -1359,10 +1410,16 @@
       }
       const chatLabel = (r) => r.shortId ? r.shortId + " · " + r.title : r.title;
       const titleOf = (r) => (r.home ? ui.home : chatLabel(r));
+      function requestSummary(r) {
+        if (!r.input) return "";
+        const count = r.input.count > 1 ? format(ui.multipleInputs, {n:r.input.count}) : "";
+        return [count, snippetOf(r.input.text)].filter(Boolean).join(" · ") || ui.needsYou;
+      }
       function pawn(r) {
         const index = indexOfRow.get(r);
-        const name = !r.isBot && !r.item && r.related ? ui.worker : r.name || r.title || ui.session;
-        const title = esc([label(r.env), r.name, titleOf(r), names[r.bucket],
+        const name = r.isBot ? r.name || r.title || ui.session :
+          [projectName(r), r.worktree].filter((v, i, a) => v && a.indexOf(v) === i).join(" · ");
+        const title = esc([label(r.env), name, titleOf(r), names[r.bucket], requestSummary(r),
           r.ownershipUnknown && ui.ownershipUnknown,
           r.offline ? ui.cached : ""].filter(Boolean).join(" · "));
         return `<div class="pawn ${r.bucket}${name.length > 6 ? " long" : ""}" data-pawn="${index}" data-key="${esc(r.key)}">
@@ -1372,6 +1429,36 @@ ${portrait(r, true)}
 ${r.bucket === "working" ? "<small>" + esc(titleOf(r)) + "</small>" : ""}</button>
 ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${ui.clear}" title="${ui.clear}" data-action="clear" data-index="` + index + '">✓</button>' : ""}</div>`;
       }
+      // One nameplate at a time. Animation effects leave no inline styles
+      // behind and survive keyed updates that preserve the focused button.
+      const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+      let moving;
+      function stopName() {
+        moving?.animation.cancel();
+        moving = null;
+      }
+      function revealName(button) {
+        const label = button.querySelector(".tag span");
+        if (moving?.label === label) return;
+        stopName();
+        if (!label || reducedMotion?.matches) return;
+        const overflow = label.scrollWidth - label.clientWidth;
+        if (overflow <= 0) return;
+        const animation = label.animate([
+          {textIndent:"0px", textOverflow:"clip"},
+          {textIndent:-overflow + "px", textOverflow:"clip"},
+        ], {delay:400, duration:Math.max(1200, overflow * 36), easing:"ease-in-out",
+            iterations:Infinity, direction:"alternate"});
+        moving = {button, label, animation};
+      }
+      reducedMotion?.addEventListener?.("change", stopName);
+      for (const type of ["pointerover", "focusin", "pointerout", "focusout"])
+        document.addEventListener?.(type, e => {
+          const button = e.target.closest?.(".figure");
+          if (!button || button.contains(e.relatedTarget)) return;
+          if (type === "focusin" || type === "pointerover") revealName(button);
+          else if (button === moving?.button) stopName();
+        });
       const zonePage = new Map();
       function garden(width) {
         // The two small floors only have room for one line. Keep every task
@@ -1395,13 +1482,13 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           if (list.length > capacity) {
             const resident = r => JSON.stringify([r.env, r.name]);
             const working = new Set(rows
-              .filter(r => r.bucket === "working" && (r.isBot || r.item))
+              .filter(r => r.bucket === "working" && r.isBot)
               .map(resident));
             const seen = new Set();
             const rank = new Map();
             for (const r of list) {
               const key = resident(r);
-              if (!r.isBot && !r.item) rank.set(r, 3);
+              if (!r.isBot) rank.set(r, 3);
               else {
                 rank.set(r, seen.has(key) ? 2 : Number(working.has(key)));
                 seen.add(key);
@@ -1557,7 +1644,6 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
       const botOrder = new Map();
       let treeFilter = "";
       const chevron = '<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
-      const folder = '<svg class="repo-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4V3h5l2 2h6v8h-13z" fill="none" stroke="currentColor" stroke-linejoin="round"/></svg>';
       function signal(bucket) {
         return `<i class="signal" title="${treeStates[bucket]}" aria-label="${treeStates[bucket]}"></i>`;
       }
@@ -1588,54 +1674,75 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         }
         return groups;
       }
-      const waitingItem = r => r.item && r.state === "waiting";
-      const itemLabel = r => r.bucket !== "idle" ? "" :
-        waitingItem(r) ? ui.itemWaiting : r.planned ? ui.planned : "";
-      const settleLabel = r => r.item ? ui.dismissItem : ui.settle;
-      const restoreLabel = r => r.item ? ui.restoreItem : ui.unsettle;
       function sessionTree(hosts) {
         const filtering = !!(treeFilter || $("#find").value.trim());
         const runtime = r => r.bucket === "working" && r.started && !r.statusUnknown ? " " + elapsed(r) : "";
-        function disclosure(parts, defaultOpen) {
+        function disclosure(parts, defaultOpen, expandMatches = true) {
           const key = JSON.stringify([filtering, ...parts]);
-          if (!treeExpansion.has(key)) treeExpansion.set(key, filtering || defaultOpen);
+          if (!treeExpansion.has(key)) treeExpansion.set(key, (filtering && expandMatches) || defaultOpen);
           const open = treeExpansion.get(key);
           return { open, attrs: `data-branch="${esc(key)}" aria-expanded="${open}"` };
         }
         function link(r, css, content) {
-          const title = [r.name, titleOf(r), itemLabel(r), treeStates[r.bucket] + runtime(r),
+          const title = [r.name, titleOf(r), requestSummary(r), treeStates[r.bucket] + runtime(r),
             r.ownershipUnknown && ui.ownershipUnknown,
             r.statusUnknown ? ui.unknownWork : r.offline && ui.cached].filter(Boolean).join(" · ");
           return `<button class="${css} ${r.bucket}" data-index="${indexOfRow.get(r)}" data-key="${esc(r.key)}" title="${esc(title)}" aria-label="${esc(title)}">${content}</button>`;
         }
         const caption = title => `<span class="tree-label">${esc(title)}</span>`;
         function leaf(r) {
-          const suffix = r.statusUnknown ? ui.unverified : itemLabel(r) ||
+          const suffix = r.statusUnknown ? ui.unverified :
             (["idle", "viewed"].includes(r.bucket) ? rowTime(r) : treeStates[r.bucket] + runtime(r));
           return link(r, "leaf", signal(r.bucket) + caption(titleOf(r)) +
             `<span class="hint">${esc(suffix)}</span>`);
         }
         const branch = content => content ? `<div class="branch">${content}</div>` : "";
+        function chatNode(r) {
+          const n = r.openItems?.length;
+          if (!n) return leaf(r);
+          const { open, attrs } = disclosure(["items", r.key], !!r.input, false);
+          const count = n === 1 ? ui.oneItem : format(ui.itemCount, {n});
+          const toggle = `<button class="item-count" ${attrs} aria-label="${esc(titleOf(r) + " · " + count)}">${chevron}${count}</button>`;
+          const line = `<div class="chat-line" data-node="chat:${esc(r.key)}">${leaf(r)}${toggle}</div>`;
+          if (!open) return line;
+          const labels = { needs_you: ui.needsYou, in_progress: ui.itemProgress,
+            waiting: ui.itemWaiting, planned: ui.itemPlanned };
+          return line + branch(r.openItems.map((item, i) => {
+            const number = item.number == null ? "" : "#" + item.number;
+            const text = item.title || ui.untitledItem;
+            const label = labels[item.status];
+            const title = esc([number, text, label].filter(Boolean).join(" · "));
+            const tone = item.status === "needs_you" ? "needs_you" :
+              item.status === "in_progress" ? "working" : "idle";
+            return `<button class="item-link ${tone}" data-node="item:${esc(r.key)}:${number || i}" data-parent="${esc(r.key)}" title="${title}" aria-label="${title}">` +
+              (number ? `<span class="item-num">${esc(number)} ·</span>` : "") +
+              caption(text) + `<span class="item-status">${esc(label)}</span></button>`;
+          }).join(""));
+        }
         function botRow(h, name, list) {
           const home = list.find(r => r.home);
+          // Give Home its own second level when it has a list to disclose.
+          const inlineHome = home && !home.openItems?.length;
           const children = list.filter(r => r !== home);
-          const { open, attrs } = disclosure([device(h), "bot", name], false);
+          if (home && !inlineHome) children.unshift(home);
+          const { open, attrs } = disclosure([device(h), "bot", name],
+            !!home?.openItems?.length || children.some(r => r.input && r.openItems?.length));
           const avatar = portrait(home || list[0]);
           const button = children.length
             ? `<button class="disclose" ${attrs} aria-label="${esc(format(ui.toggle,{name}))}">${chevron}</button>`
             : '<span class="disclose" aria-hidden="true"></span>';
-          const main = home
+          const main = inlineHome
             ? link(home, "bot-link", avatar + caption(name) + signal(home.bucket) +
                 `<span class="hint">${ui.mainChat}${runtime(home)}</span>` + marks(list))
             : `<button class="bot-link" data-node="bot-main:${esc(name)}" title="${esc(name)}" aria-label="${esc(name)}" ${attrs}>${avatar}${caption(name)}${marks(list)}</button>`;
           return `<div class="tree-row" data-node="${esc(JSON.stringify([device(h), name]))}">${button}${main}</div>` +
-            (open ? branch(children.map(leaf).join("")) : "");
+            (open ? branch(children.map(chatNode).join("")) : "");
         }
         function projectRow(h, id, list) {
           const { open, attrs } = disclosure([device(h), "project", id],
             list.some(r => !["idle", "viewed"].includes(r.bucket)));
-          const title = list[0].project || list[0].name;
-          const header = `<button class="repo" ${attrs} title="${esc(title)}">${chevron}${folder}${caption(title)}${marks(list)}</button>`;
+          const title = projectName(list[0]);
+          const header = `<button class="repo" ${attrs} title="${esc(title)}">${chevron}${portrait(list[0])}${caption(title)}${marks(list)}</button>`;
           if (!open) return header;
           const direct = list.filter(r => !r.worktree).map(leaf).join("");
           const branches = groupBy(list.filter(r => r.worktree), r => r.workspaceKey ?? r.workspaceId);
@@ -1647,7 +1754,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           }).join(""));
         }
         function section(h, bot) {
-          const list = rows.filter(r => device(r) === device(h) && !!(r.isBot || r.item) === bot);
+          const list = rows.filter(r => device(r) === device(h) && !!r.isBot === bot);
           if (!list.length && (filtering || h.online || !bot || scope === "project")) return "";
           const groups = groupBy(list, r => bot ? r.name : r.projectId || r.project || r.name);
           const { open, attrs } = disclosure([device(h), bot ? "bots" : "projects"], true);
@@ -1671,15 +1778,16 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         if (r.snoozedUntil) return "later";
         if (r.settled) return "settled";
         if (r.bucket !== "idle") return r.bucket;
-        return r.planned || waitingItem(r) || r.pinned || r.reactivated ? "ready" : "settled";
+        return r.pinned || r.reactivated ? "ready" : "settled";
       }
       const canSettle = r => r.bucket !== "working" && r.bucket !== "needs_you";
       const canSnooze = r => r.bucket !== "needs_you";
-      const filteringInbox = () => !!(treeFilter || env || scope !== "all" || $("#find").value.trim());
+      const finding = () => !!(treeFilter || $("#find").value.trim());
+      const filteringInbox = () => !!(env || scope !== "all" || finding());
       function inboxFolds() {
-        return filteringInbox() ? filteredFolds : folded;
+        return finding() ? filteredFolds : folded;
       }
-      function inbox(all) {
+      function inbox(scoped) {
         const labels = {
           needs_you: ui.approval,
           interrupted: ui.interrupted,
@@ -1692,15 +1800,15 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         };
         // Pinned workers still belong to Working. Snoozed workers belong to
         // Later, so only actual filters can cause a "matched" difference.
-        const workingTotal = all.filter(r => shelf(r) === "working").length;
+        const totals = groupBy(scoped.filter(r => !treeFilter || r.bucket === treeFilter), shelf);
         const groups = groupBy(rows, shelf);
         for (const [key, list] of groups) {
           list.sort((a, b) => key === "later" ? a.snoozedUntil - b.snoozedUntil :
-            (b.started || b.updated || 0) - (a.started || a.updated || 0));
+            (b.input?.updated || b.started || b.updated || 0) - (a.input?.updated || a.started || a.updated || 0));
         }
         function countLabel(key) {
           const matched = groups.get(key).length;
-          const total = key === "working" ? workingTotal : data.counts?.[key] ?? matched;
+          const total = totals.get(key).length;
           return labels[key] + " · " + total + (total === matched ? "" : format(ui.matched,{n:matched}));
         }
         function statusBadge(r, i, done) {
@@ -1711,10 +1819,9 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
               ? `<span class="t-status working"><i></i>${ui.running}</span> ` : "";
             return running + `<span class="t-status snoozed">⏰ <span data-clock="${i}">${esc(rowTime(r))}</span></span>`;
           }
-          if (r.statusUnknown) return `<span class="t-status">${ui.unverified}</span>`;
-          if (itemLabel(r)) return `<span class="t-status">${itemLabel(r)}</span>`;
           if (r.bucket === "needs_you")
             return `<span class="t-status needs_you"><i></i>${ui.waiting}</span>`;
+          if (r.statusUnknown) return `<span class="t-status">${ui.unverified}</span>`;
           if (r.bucket === "interrupted")
             return `<span class="t-status interrupted"><i></i>${ui.interrupted}</span>`;
           if (r.bucket === "working")
@@ -1729,34 +1836,28 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         function line(r, shelfKey) {
           const i = indexOfRow.get(r),
             done = shelfKey === "settled",
-            bot = r.isBot || r.item;
+            bot = r.isBot;
           const action = (op, text, title) =>
             `<button data-index="${i}" data-action="${op}" title="${title}" aria-label="${title}">${text}</button>`;
           const reminder = r.snoozedUntil ? action("wake", "⏰", ui.wake) :
             canSnooze(r) ? action("later", "⏰", ui.snooze) : "";
-          const finish = done ? action("unsettle", "↩", restoreLabel(r)) :
-            canSettle(r) ? action("settle", "✓", settleLabel(r)) : "";
-          const title = [bot ? r.name : r.project || r.name, r.home ? ui.mainChat : chatLabel(r)]
+          const finish = done ? action("unsettle", "↩", ui.unsettle) :
+            canSettle(r) ? action("settle", "✓", ui.settle) : "";
+          const title = [bot ? r.name : projectName(r), !bot && r.worktree, r.home ? ui.mainChat : chatLabel(r)]
             .filter((v, idx, a) => v && a.indexOf(v) === idx)
             .join(" · ");
-          const iconHtml = bot
-            ? portrait(r)
-            : `<span class="t-proj" aria-hidden="true">📁</span>`;
+          const iconHtml = portrait(r);
           const metaParts = [
-            bot ? r.name : r.project || r.name,
-            r.ownershipUnknown ? ui.ownershipUnknown : r.item
-              ? ui.item
-              : !r.isBot && r.delegatedFrom
-                ? ui.worker
-                : !r.isBot
-                  ? ui.project
-                  : "",
+            bot ? r.name : projectName(r),
+            r.ownershipUnknown ? ui.ownershipUnknown :
+              bot ? "" : r.delegatedFrom ? ui.worker : ui.project,
             r.env !== "local" ? label(r.env) : "",
             r.statusUnknown ? ui.unknownWork : r.offline ? ui.offline : "",
           ].filter(Boolean);
-          const snippet = snippetOf(r.reply || r.ask);
+          const snippet = requestSummary(r) || snippetOf(r.reply || r.ask);
           const metaLine =
-            metaParts.join(" · ") + (snippet ? " · " + snippet : "");
+            r.input ? [snippet, ...metaParts].join(" · ") :
+              metaParts.join(" · ") + (snippet ? " · " + snippet : "");
           return `<div class="thread ${done ? "settled-row idle" : r.bucket}" tabindex="0" data-index="${i}" data-key="${esc(r.key)}" title="${countLabel(shelfKey)}">
  <div class="t-top">
   <div class="t-title" title="${esc(title)}">${r.pinned ? `<span class="t-pin" title="${ui.pinned}">📌</span>` : ""}${iconHtml}<strong>${esc(title)}</strong></div>
@@ -1793,7 +1894,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
             (list.length > max ? `<button id="more">${ui.more}</button>` : "");
           return `<section data-node="${key}" class="shelf ${key}"><button data-fold="${key}" aria-expanded="${!closed}">${closed ? "▸" : "▾"} ${countLabel(key)}${atTop ? format(ui.pinCount,{n:atTop}) : ""}</button>${body}</section>`;
         }).join("");
-        if (!top.length && sections && filteringInbox())
+        if (!top.length && sections && finding())
           return `<div class="inbox-dock flat">${sections}</div>`;
         return `<div class="inbox-top">${topHtml}</div>` +
           (sections ? `<div class="inbox-dock">${sections}</div>` : "");
@@ -1840,8 +1941,8 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         const panel = $("#preview");
         panel.hidden = !r;
         if (!r) return;
-        const target = r.item ? r.chatTitle || r.title : titleOf(r);
-        const snippet = snippetOf(r.reply || r.ask) || ui.noPreview;
+        const target = titleOf(r);
+        const snippet = requestSummary(r) || snippetOf(r.reply || r.ask) || ui.noPreview;
         panel.innerHTML = `<div class="row"><strong class="tree-label">${esc(r.name)} · ${esc(target)}</strong>
           <button id="dismiss-preview" aria-label="${ui.dismissPreview}">×</button></div>
           <p>${esc(snippet)}</p><small>${esc(status)}</small>`;
@@ -1853,25 +1954,23 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         }
         const ticket = ++latestOpen;
         pendingOpen = ticket;
-        const remoteBot = r.env !== "local" && (r.isBot || r.item);
+        const remoteBot = r.env !== "local" && r.isBot;
         const prior = highlighted;
         highlight(r.key);
         preview(remoteBot ? r : null, ui.switching);
         $("#toast").hidden = true;
         try {
-          const res = await act(r, "open", {ticket, ...(r.item && {expectedChatId: r.chatId ?? null})});
+          const res = await act(r, "open", {ticket});
           if (ticket !== latestOpen || !res) return;
           if (res.focusedLocal) {
             if (r.bucket === "review") act(r, "view").catch(() => {});
           } else if (remoteBot) {
             const where = res.workspaceOpened ? format(ui.switched,{name:r.name}) :
               res.focusedRemote ? format(ui.focused,{name:r.name}) : ui.unconfirmed;
-            const hint = res.chatId ? ui.switchHint + " · " + res.chatId.slice(0, 8) : ui.noChat;
+            const hint = res.chatId ? ui.switchHint + " · " + res.chatId.slice(0, 8) : "";
             preview(r, [where, res.chatError, hint].filter(Boolean).join(" · "));
           } else if (!res.workspaceOpened) {
             toast(ui.chooseTab);
-          } else if (r.item) {
-            toast(ui.noLinkedChat);
           }
           return res;
         } catch (e) {
@@ -1883,7 +1982,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           if (pendingOpen === ticket) pendingOpen = null;
         }
       }
-      const sideChat = r => r.isBot && !r.item && r.home === false && !!r.id;
+      const sideChat = r => r.isBot && r.home === false && !!r.id;
       const protectedChat = r => r.offline || r.closeBlocked || r.statusUnknown ||
         ["working", "needs_you"].includes(r.bucket) ||
         /^(working|running|in_progress|blocked|waiting|permission|needs_you|needs-you)$/.test(r.state);
@@ -1940,7 +2039,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         if (!el) return;
         const openable = canOpenRow(r);
         const done = shelf(r) === "settled";
-        const sid = r.item ? r.chatId : r.id;
+        const sid = r.id;
         const item = (op, label, disabled = false) =>
           `<button role="menuitem" data-ctx="${op}"${disabled ? " disabled" : ""}><span>${label}</span></button>`;
         const copyItems = [
@@ -1960,7 +2059,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           ) +
           "<hr>" +
           item("pin", r.pinned ? ui.unpin : ui.pin) +
-          (done ? item("unsettle", restoreLabel(r)) : canSettle(r) ? item("settle", settleLabel(r)) : "") +
+          (done ? item("unsettle", ui.unsettle) : canSettle(r) ? item("settle", ui.settle) : "") +
           (r.snoozedUntil
             ? item("wake", ui.wake)
             : !canSnooze(r) ? ""
@@ -2077,26 +2176,34 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         if (!hostById.has(env)) env = "";
         // Count every matching session before a status click or the compact
         // courtyard hides rows. The worker keeps the global status bar totals.
-        const matches = all
-          .filter(
-            (r) =>
-              (scope === "all" || (scope === "bot") === !!(r.isBot || r.item)) &&
-              (!search || [r.title, r.name, r.project, r.worktree, r.branch, label(r.env), r.ask, r.reply, r.id]
-                .join(" ").toLowerCase().includes(search)) &&
-              (!env || device(r) === env),
-          );
+        // Machine and scope define the persistent view. Only transient
+        // search and status filters lift shelves or show a matched subtotal.
+        const scoped = all.filter(r =>
+          (scope === "all" || (scope === "bot") === !!r.isBot) &&
+          (!env || device(r) === env));
+        const matches = scoped.filter(r =>
+          !search || [r.title, r.name, r.project, r.worktree, r.branch, label(r.env),
+            r.input?.text, r.ask, r.reply, r.id].join(" ").toLowerCase().includes(search));
         const counts = Object.create(null);
         for (const r of matches) counts[r.bucket] = (counts[r.bucket] || 0) + 1;
-        // Compact only when this machine and scope actually contain bots.
-        const compactGarden = mode === COURTYARD && treeFilter !== "idle" && !search &&
-          matches.some(r => r.isBot || r.item);
-        const baseRows = matches
-          .filter(r => !compactGarden || r.bucket !== "idle" || (r.home && !r.rootOnly))
-          .sort(
-            (a, b) =>
-              Object.keys(names).indexOf(a.bucket) -
-                Object.keys(names).indexOf(b.bucket) || b.updated - a.updated,
-          );
+        let baseRows = matches.sort((a, b) =>
+          Object.keys(names).indexOf(a.bucket) - Object.keys(names).indexOf(b.bucket) ||
+          (b.updated || 0) - (a.updated || 0));
+        if (mode === COURTYARD && treeFilter !== "idle") {
+          // Keep every active conversation. The default lawn represents ready
+          // workspaces, not the history of completed runs in those workspaces.
+          const bots = matches.some(r => r.isBot);
+          const occupied = new Set();
+          baseRows = baseRows.filter(r => {
+            if (r.isBot) return !!search || r.bucket !== "idle" || (r.home && !r.rootOnly);
+            const key = JSON.stringify([device(r), r.workspaceKey || r.workspaceId ||
+              [r.projectId || projectName(r), r.worktree || r.branch]]);
+            if (r.bucket === "idle" && ((bots && !search) || r.resting || r.related || r.delegatedFrom ||
+                occupied.has(key))) return false;
+            occupied.add(key);
+            return true;
+          });
+        }
         const filter = treeFilter;
         // Rank once per session. A new timestamp, state or response order is
         // never a reason to move a row under the pointer.
@@ -2147,7 +2254,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           if (!all.length && !filteringInbox()) return emptyState();
           if (mode === TREE)
             return sessionTree(visibleHosts.filter(h => !env || device(h) === env));
-          if (mode === INBOX) return inbox(all);
+          if (mode === INBOX) return inbox(scoped);
           return garden(
             ($("main").clientWidth || window.innerWidth || 380) -
               (window.innerWidth > 470 ? 24 : 20),
@@ -2155,6 +2262,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         }
         looks.length = 0;
         paint((data.warning ? "<small>" + esc(data.warning) + "</small>" : "") + content());
+        if (moving && !moving.label.isConnected) stopName();
         paintOutfits();
         if (highlighted) highlight(highlighted);
         if (before) guard(before, offsets(), Date.now());
@@ -2222,7 +2330,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
             if (op === "cleanup3" || op === "cleanup7") return askCleanup(r, Number(op.at(-1)));
             if (op === "open") return await openRow(r);
             if (op === "retry") return await retry([r]);
-            if (op === "copy-id") return await copyText(r.item ? r.chatId : r.id);
+            if (op === "copy-id") return await copyText(r.id);
             if (op === "copy-reply") return await copyText(r.reply || "");
             if (op === "copy-path") return await copyText(r.path || "");
             if (op === "copy-branch") return await copyText(r.branch || "");
@@ -2235,6 +2343,10 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           }
           const b = e.target.closest("button,[data-index]");
           if (!b) return;
+          if (b.dataset.parent != null) {
+            const parent = rowByKey.get(b.dataset.parent);
+            return parent ? await openRow(parent) : toast(ui.changed);
+          }
           // Filtered, folded and refreshed lists may reuse a numeric index.
           const key = b.dataset.key ?? b.closest("[data-key]")?.dataset.key;
           const clickedRow = key != null

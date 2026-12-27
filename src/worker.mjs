@@ -47,7 +47,7 @@ export function notificationBody(row, lang = "en", hide = false) {
   if (hide) return m.notificationCount;
   const title = row.title?.trim();
   if (!title || row.home || title === "Home")
-    return row.item ? m.notificationItem : m.notificationChat;
+    return m.notificationChat;
   return truncate(title, 48);
 }
 
@@ -57,7 +57,7 @@ export async function openTarget(r, host, call, signal, lang = "en") {
   const m = messages[lang];
   signal?.throwIfAborted();
   const remote = r.env !== "local";
-  const chatId = sessionId(r.item ? r.chatId : r.isBot ? r.id : null);
+  const chatId = sessionId(r.isBot ? r.id : null);
   const result = {
     env: r.env,
     remote,
@@ -67,7 +67,7 @@ export async function openTarget(r, host, call, signal, lang = "en") {
     chatOpened: false,
     focusedRemote: false,
   };
-  if ((r.isBot || (r.item && r.chatId != null)) && !validChatId(chatId))
+  if (r.isBot && !validChatId(chatId))
     throw Error(m.invalidChat);
   if (chatId) {
     try {
@@ -95,7 +95,7 @@ export async function openTarget(r, host, call, signal, lang = "en") {
       result.chatError = e.message;
     }
     if (!remote || result.focusedRemote || !r.workspaceId) return result;
-  } else if (!remote && !r.isBot && !r.item && r.terminalId) {
+  } else if (!remote && !r.isBot && r.terminalId) {
     try {
       const res = await host.call(
         "terminal.focus",
@@ -158,7 +158,7 @@ function validSettings(value) {
 
 // A display name can change or collide with a project. Match ownership by
 // normalized session ID *within this host* before considering mutable row keys.
-function mergeRows(host, result) {
+function mergeRows(host, result, history) {
   const previous = new Map(host.rows.map((r) => [r.key, r]));
   // Keep only identity across a gap in both the roster and the live tabs.
   // Full rows are retained only while they are visible or degraded.
@@ -169,16 +169,16 @@ function mergeRows(host, result) {
     if (!r.stale) verified.add(id);
     if (!r.stale || !host.owners.has(id)) host.owners.set(id, r.name);
   }
-  const pending = new Set();
+  const pending = new Map();
   const rows = result.rows.filter((row) => {
-    if (row.item || row.dispatching || (row.isBot && !row.stale)) return true;
+    if (row.dispatching || (row.isBot && !row.stale)) return true;
     const id = sessionId(row.id);
     if (verified.has(id)) return false;
     const name = host.owners.get(id);
     if (!name) return true;
     const key = JSON.stringify([host.envId, name, "chat", id]);
     if (previous.get(key)?.isBot) {
-      pending.add(key);
+      pending.set(key, row);
       return false;
     }
     Object.assign(row, { name, key, isBot: true, stale: true });
@@ -190,27 +190,41 @@ function mergeRows(host, result) {
   for (const r of host.rows) {
     if (keys.has(r.key)) continue;
     // A verified chat supersedes a cached inference even if its Bot name changed.
-    if (!r.item && !r.dispatching && verified.has(sessionId(r.id))) continue;
+    if (!r.dispatching && verified.has(sessionId(r.id))) continue;
     const unavailable =
-      (r.isBot || r.item) &&
+      r.isBot &&
       (result.directoryFailed ||
         (result.directoryIncomplete && !result.names.includes(r.name)) ||
-        (r.item ? result.failedItems : result.failedChats).includes(r.name));
+        result.failedChats.includes(r.name));
     if (
       unavailable ||
       pending.has(r.key) ||
-      (result.statusPartial && !r.isBot && !r.item && !r.dispatching)
+      (result.statusPartial && !r.isBot && !r.dispatching)
     ) {
-      rows.push({ ...r, stale: true, canSend: false });
+      const cached = { ...r, stale: true, canSend: false };
+      // Questions can move to Home while a closed tab still appears in
+      // agent list. Never count the stale projection a second time.
+      if (r.isBot && result.names.includes(r.name)) {
+        cached.openItems = pending.get(r.key)?.openItems;
+        cached.input = pending.get(r.key)?.input;
+        cached.executing = pending.get(r.key)?.executing;
+      }
+      rows.push(cached);
       result.partial = true;
     }
   }
   for (const r of rows) {
     if (!r.stale && !r.statusUnknown) continue;
     const old = previous.get(r.key);
+    if (r.input || r.executing) {
+      // A verified signal remains visible even when navigation is unsafe.
+      r.canSend = false;
+      continue;
+    }
     if (old) {
-      for (const field of ["bucket", "started", "turn", "state"])
-        r[field] = old[field];
+      const prior = old.input ? history.get(r.key)?.chat ?? old : old;
+      for (const field of ["bucket", "started", "turn"]) r[field] = prior[field];
+      r.state = old.state;
     } else {
       r.bucket = "idle";
       r.turn = transition(r).turn;
@@ -219,6 +233,8 @@ function mergeRows(host, result) {
   }
   result.rows = rows;
   if (result.directoryFailed || result.directoryIncomplete) {
+    for (const alert of host.alerts || [])
+      if (!result.names.includes(alert.name)) result.alerts.push(alert);
     for (const name of host.names) {
       if (result.names.includes(name)) continue;
       result.names.push(name);
@@ -391,9 +407,9 @@ export function start(orca, run = cli) {
       h.rows.map((r) => ({
         ...r,
         ...flags(r),
-        ...(!r.name && { name: translate("worker") }),
+        ...(!r.name && { name: r.project || translate(r.isBot ? "worker" : "project") }),
         ...(!r.title && {
-          title: translate(r.home ? "home" : r.item ? "item" : "worker"),
+          title: translate(r.home ? "home" : "session"),
         }),
         ...(r.dispatching && { title: translate("dispatching") }),
         offline: !h.online || !!r.stale || !!r.statusUnknown,
@@ -416,7 +432,7 @@ export function start(orca, run = cli) {
       pendingHost: !!pendingHost,
       messages: messages[lang()],
       hosts: visible.map(
-        ({ rows, avatars, lifetime, alias, owners, ...h }) => ({
+        ({ rows, alerts, avatars, projectImages, lifetime, alias, owners, ...h }) => ({
           ...h,
           error: h.error ? translate(h.error) : "",
           avatarHashes:
@@ -441,6 +457,10 @@ export function start(orca, run = cli) {
         translate(warning),
         translate(filterWarning),
         translate(storageWarning),
+        ...visible.flatMap((h) => (h.alerts || []).map(({ name, input }) =>
+          [machine(h.env, lang()), name, translate("missingHome").replace("{n}", input.count),
+            truncate(input.text, 88)].filter(Boolean).join(" · "),
+        )),
         ...visible
           .filter(
             (h) =>
@@ -485,7 +505,8 @@ export function start(orca, run = cli) {
       (k) => [translate(labels[k]), data.counts[k]],
     );
     const text = truncate(
-      counts.map((x) => x.join(" ")).join(" · ") +
+      (visible.some((h) => h.alerts?.length) ? "⚠ " : "") +
+        counts.map((x) => x.join(" ")).join(" · ") +
         (visible.some((h) => h.online === false) ? " · " + translate("barOffline") : ""),
       64,
     );
@@ -536,7 +557,7 @@ export function start(orca, run = cli) {
       const h = hosts.find((x) => x.envId === result.envId);
       if (!h || disposed || !configured) return;
       if (result.online) {
-        const keys = mergeRows(h, result);
+        const keys = mergeRows(h, result, history);
         if (!result.partial) {
           for (const map of [history, triage])
             if (pruneMissing(map, h.envId, keys, result.at)) dirty = true;
@@ -546,7 +567,7 @@ export function start(orca, run = cli) {
         if (!h.at) baselines.set(h, new Set());
         const baseline = baselines.get(h);
         for (const r of result.rows) {
-          if (r.stale || r.statusUnknown) continue;
+          if ((r.stale || r.statusUnknown) && !r.input && !r.executing) continue;
           step(r, baseline && !baseline.has(r.key));
           baseline?.add(r.key);
         }
@@ -678,7 +699,6 @@ export function start(orca, run = cli) {
       targets,
       until,
       value,
-      expectedChatId,
       state,
       bucket,
       ticket,
@@ -742,7 +762,7 @@ export function start(orca, run = cli) {
       reconcile(r, { op, until, value, dismissedHere });
       return save(signal);
     }
-    const id = r.item ? r.chatId : r.id;
+    const id = r.id;
     if (op === "clear" || op === "view") {
       if (op === "view" && r.bucket !== "review") return;
       step(r, true, op);
@@ -750,12 +770,6 @@ export function start(orca, run = cli) {
     }
     if (!h.online) throw Error(translate("stale"));
     if (op === "open") {
-      if (
-        r.item &&
-        expectedChatId !== undefined &&
-        sessionId(expectedChatId) !== sessionId(r.chatId)
-      )
-        throw Error(translate("itemChanged"));
       navigation?.abort();
       const current = (navigation = new AbortController());
       current.ticket = ticket;
@@ -882,6 +896,10 @@ export function start(orca, run = cli) {
       throw Error(translate("snapshotChanged"));
     return chunk;
   });
+  handle("projectIcon", ({ envId, hash } = {}) => {
+    const host = configured && hosts.find((h) => h.envId === envId);
+    return { url: host?.projectImages?.get(hash) || "" };
+  });
   handle("avatar", ({ envId, name, hash, sheet } = {}) => {
     if (
       !configured ||
@@ -928,7 +946,7 @@ export function start(orca, run = cli) {
     // Keep its exact key until we know which IDs the host actually closed.
     const originalKeys = new Map(
       host?.rows
-        .filter((r) => r.isBot && !r.item && r.name === input.botName)
+        .filter((r) => r.isBot && r.name === input.botName)
         .map((r) => [sessionId(r.id), r.key]),
     );
     for (const key of keys) closing.add(key);
@@ -953,7 +971,6 @@ export function start(orca, run = cli) {
           h.rows = h.rows.filter((r) => {
             if (
               !r.isBot ||
-              r.item ||
               r.name !== bot ||
               !removed.has(sessionId(r.id))
             )
@@ -1029,6 +1046,7 @@ export function start(orca, run = cli) {
       h.at = 0;
       h.online = undefined;
       h.error = "";
+      h.projectImages = undefined;
       h.avatars = {};
       h.avatarHashes = {};
     }

@@ -23,9 +23,9 @@ function pages(t, field, fault, timeout) {
   const calls = [];
   const row = (n) =>
     field === "items"
-      ? { uid: "i" + n, number: n, status: "working", title: "Item " + n }
+      ? { uid: "i" + n, number: n, status: "needs_you", title: "Item " + n }
       : {
-          dispatchId: "w" + n,
+          dispatchId: "w" + n, workspace: "project-" + n,
           liveness: "live",
           state: "working",
           agent: "worker" + n,
@@ -33,7 +33,7 @@ function pages(t, field, fault, timeout) {
   const poll = collector(
     async (_, args) => {
       if (args[1] !== (field === "items" ? "item" : "worker-list"))
-        return empty;
+        return field === "items" ? { ...empty, chats: [{ id: "h", home: true }] } : empty;
       calls.push(args);
       if (!args.at(-1).startsWith("--cursor=")) {
         const first = {
@@ -74,6 +74,11 @@ function pages(t, field, fault, timeout) {
 }
 
 for (const field of ["items", "workers"]) {
+  const sizeOf = (result) => {
+    if (field !== "items") return result.rows.length;
+    assert.equal(result.rows.length, 1);
+    return result.rows[0].input.count;
+  };
   test(field + " complete after two pagination hints", async (t) => {
     const items = field === "items";
     const size = items ? 50 : 100;
@@ -81,7 +86,8 @@ for (const field of ["items", "workers"]) {
     const calls = [];
     const poll = collector(
       async (_, args) => {
-        if (args[1] !== (items ? "item" : "worker-list")) return empty;
+        if (args[1] !== (items ? "item" : "worker-list"))
+          return items ? { ...empty, chats: [{ id: "h", home: true }] } : empty;
         const cursor = args.find((arg) => arg.startsWith("--cursor="));
         calls.push(cursor);
         const offset = cursor ? Number(cursor.slice("--cursor=".length)) : 0;
@@ -89,8 +95,8 @@ for (const field of ["items", "workers"]) {
         const page = {
           [field]: Array.from({ length: count }, (_, i) =>
             items
-              ? { number: offset + i + 1, status: "working" }
-              : { dispatchId: "w" + (offset + i + 1), liveness: "live" },
+              ? { number: offset + i + 1, status: "needs_you" }
+              : { dispatchId: "w" + (offset + i + 1), workspace: "project-" + (offset + i + 1), liveness: "live" },
           ),
         };
         if (offset + count < total) {
@@ -108,10 +114,10 @@ for (const field of ["items", "workers"]) {
       "--cursor=" + size,
       "--cursor=" + 2 * size,
     ]);
-    assert.equal(result.rows.length, total);
-    assert.equal(result.rows.at(-1).id, items ? total : "w" + total);
+    assert.equal(sizeOf(result), total);
+    assert.equal(result.rows.at(-1).id, items ? "h" : "w" + total);
     assert.equal(result.partial, false);
-    assert.equal((await poll("local")).rows.length, total);
+    assert.equal(sizeOf(await poll("local")), total);
     assert.equal(calls.length, items ? 3 : 6);
   });
 
@@ -123,10 +129,10 @@ for (const field of ["items", "workers"]) {
       const f = pages(t, field);
       const result = await f.read();
       assert.equal(result.partial, false);
-      assert.equal(result.rows.length, 51);
-      assert.equal(result.rows.at(-1).id, field === "items" ? "i51" : "w51");
+      assert.equal(sizeOf(result), 51);
+      assert.equal(result.rows.at(-1).id, field === "items" ? "h" : "w51");
       assert.equal(f.calls[1].at(-1), "--cursor=123:50");
-      assert.equal((await f.read()).rows.length, 51);
+      assert.equal(sizeOf(await f.read()), 51);
       assert.equal(f.calls.length, field === "items" ? 2 : 4);
     },
   );
@@ -154,7 +160,7 @@ for (const field of ["items", "workers"]) {
         assert.ok(result.online && result.partial);
         assert.equal(f.calls.length, 2);
         assert.equal(
-          result.rows.length,
+          sizeOf(result),
           ["throw", "timeout"].includes(fault) ? 50 : 51,
         );
         assert.deepEqual(
@@ -164,7 +170,7 @@ for (const field of ["items", "workers"]) {
         f.recover();
         const full = await f.read();
         assert.equal(full.partial, false);
-        assert.equal(full.rows.length, 51);
+        assert.equal(sizeOf(full), 51);
         assert.equal(f.calls.length, 4);
       },
     );
@@ -218,7 +224,7 @@ test("P2-01 four hung reads on A and B release their slots in time for C", async
     assert.ok(host.online && host.partial);
     assert.deepEqual(
       host.rows.map((r) => r.id),
-      ["healthy", 1],
+      ["healthy"],
     );
     assert.deepEqual(host.failedBots.sort(), ["A", "B"]);
     assert.ok(hung.every((signal) => signal.aborted));

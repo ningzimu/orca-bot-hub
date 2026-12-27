@@ -151,7 +151,7 @@ test("open owner items survive closed tabs, active workers deduplicated", () => 
     [
       {
         name: "Bot",
-        chats: [{ closed: true, id: "c" }],
+        chats: [{ id: "home", home: true }, { closed: true, id: "c" }],
         items: [
           {
             uid: "1",
@@ -167,11 +167,12 @@ test("open owner items survive closed tabs, active workers deduplicated", () => 
     ],
     [{ workspace: "w", liveness: "live" }],
   );
-  assert.equal(rows.length, 4);
-  assert.equal(rows[0].ask, "确认？");
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].input.count, 2);
+  assert.equal(rows[0].input.text, "确认？");
   assert.deepEqual(
     rows.map((x) => transition(x).bucket),
-    ["needs_you", "needs_you", "idle", "working"],
+    ["needs_you", "working"],
   );
 });
 test("local/remote alerts, cooldown and exact retry address", () => {
@@ -383,14 +384,14 @@ test("notification titles use short localized states and only identify remote ho
 });
 test("notification bodies use short fallbacks, respect privacy and keep 48 whole graphemes", () => {
   const row = { ask: "private", reply: "private" };
-  for (const [lang, home, item, count] of [
-    ["en", "Home chat", "Item", "1 session"],
-    ["zh-CN", "主聊", "待办", "1 个会话"],
+  for (const [lang, home, count] of [
+    ["en", "Home chat", "1 session"],
+    ["zh-CN", "主聊", "1 个会话"],
   ]) {
     for (const patch of [{}, { title: " Home " }, { home: true, title: "Private" }]) {
       const chat = { ...row, ...patch };
       assert.equal(notificationBody(chat, lang), home);
-      assert.equal(notificationBody({ ...chat, item: true }, lang), item);
+      assert.equal(notificationBody({ ...chat, input: { text: "Private" } }, lang), home);
       assert.equal(notificationBody(chat, lang, true), count);
     }
     const side = { ...row, title: "  标题" + "👩‍💻".repeat(60) };
@@ -757,7 +758,7 @@ test("worker restores pin, snooze and settle alongside legacy marks", async (t) 
   assert.ok(u.reactivated && !u.settled && !u.pinned);
   assert.equal(v.snoozedUntil, null);
 });
-test("same Bot Home, duplicate titles, folded chat and item route by host and chat id", async () => {
+test("same Bot Home, duplicate titles, folded chats and requests route by host and chat id", async () => {
   const calls = [];
   const host = {
     async call(method, params) {
@@ -801,7 +802,7 @@ test("same Bot Home, duplicate titles, folded chat and item route by host and ch
           items: [
             {
               uid: "b",
-              status: "waiting",
+              status: "needs_you",
               chat: { id: "chat:orca_session_id:a" },
             },
             { uid: "none", status: "waiting" },
@@ -810,13 +811,14 @@ test("same Bot Home, duplicate titles, folded chat and item route by host and ch
       ],
     );
     assert.equal(rows[3].parent, "b");
+    assert.equal(rows[1].input.count, 1);
     assert.deepEqual(
       rows.slice(1, 4).map((r) => r.shortId),
       ["a", "b", "child"],
     );
     for (const [i, row] of rows.entries()) {
       keys.add(row.key);
-      const expected = ["home", "a", "b", "child", "a", ""][i];
+      const expected = ["home", "a", "b", "child"][i];
       const res = await openTarget(row, host, async (machine, args) => {
         calls.push([machine, ...args]);
         return { chatId: args[3], sessionId: args[3], bot: "Bot", focused: true };
@@ -837,7 +839,7 @@ test("same Bot Home, duplicate titles, folded chat and item route by host and ch
       assert.deepEqual(calls, []);
     }
   }
-  assert.equal(keys.size, 18);
+  assert.equal(keys.size, 12);
 });
 
 test("a workspace, wrong receipt or missing focus acknowledgement never proves chat focus", async () => {
@@ -1099,7 +1101,7 @@ test("dynamic 6+4 roster, raw folders, per-Bot state and first snapshot unread c
         ],
         agents: [],
         workers: [],
-        items: [{ number: 1, status: "needs-you" }],
+        items: [{ number: 1, status: "needs-you", chat: { id: args.at(-1).slice(6) + "-old" } }],
       };
     },
     (x) => x,
@@ -1112,7 +1114,7 @@ test("dynamic 6+4 roster, raw folders, per-Bot state and first snapshot unread c
       assert.ok(items.every((r) => r.workspaceId === "folder:" + name));
       assert.deepEqual(
         items.map((r) => transition(r).bucket),
-        ["review", "idle", "working", "needs_you"],
+        ["review", "needs_you", "working"],
       );
     }
   }
@@ -1221,107 +1223,63 @@ test("each refresh posts a complete snapshot, retaining the previous board while
   assert.deepEqual(status, ["statusBar.update"]);
 });
 
-test("only item progress and explicitly linked dispatches wake a dismissed item", () => {
-  const item = (patch = {}) => {
-    const [r] = assemble("local", { worktrees: [] }, [], [{
-      name: "Atlas", chats: [], items: [{
-        uid: "plan", status: "planned", title: "Publish", version: 1,
-        lastEventId: "e1", description: "Review draft", doneMeans: "Release notes",
-        ...patch,
-      }],
-    }]);
-    const { turn, bucket } = transition(r);
-    return { ...r, turn, bucket };
-  };
-  const initial = item();
-  const mark = triageState(initial, {}, 1, { op: "settle" });
-  assert.ok(mark.settledTurn);
-  const dispatch = (state) => ({ links: [{ kind: "dispatch", ref: "run", state, title: "Check" }] });
+test("static items, edits, stale links and closed requests never change a chat turn", () => {
+  const chat = { id: "side", home: false, title: "Design", lastSaid: "OK" };
+  const row = (items) => assemble("local", { worktrees: [] }, [], [
+    { name: "Atlas", chats: [chat], items },
+  ])[0];
+  const original = row([]);
+  const quiet = transition(original);
+  const mark = triageState(quiet, {}, 1, { op: "settle" });
+  const dispatch = { kind: "dispatch", ref: "run", state: "working" };
   for (const patch of [
-    { updatedAt: 99, lastActivityAt: 99 },
-    { chat: { id: "other", title: "New name" } },
-    { links: [{ kind: "url", state: "failed" }] },
-  ])
-    assert.equal(item(patch).turn, initial.turn);
-  for (const [patch, bucket, ask] of [
-    [{ version: 2 }, "idle"],
-    [{ lastEventId: "e2" }, "idle"],
-    [{ title: "Publish update" }, "idle"],
-    [{ doneMeans: "Include changelog" }, "idle"],
-    [{ description: "API error: example" }, "idle", "API error: example"],
-    [{ question: { text: "Which draft?" } }, "idle", "Which draft?"],
-    [{ status: "waiting", wait: { text: "Pending review" } }, "idle", "Pending review"],
-    [{ status: "in_progress" }, "working"],
-    [{ status: "needs_you", question: "Ship?" }, "needs_you", "Ship?"],
-    [dispatch("working"), "working", "Check"],
-    [dispatch("needs_you"), "needs_you", "Check"],
-    [dispatch("failed"), "interrupted", "Check"],
+    ...["planned", "waiting", "done", "closed", "canceled", "cancelled"]
+      .map(status => ({ status, assignee: { kind: "owner" }, links: [dispatch] })),
+    { status: "needs_you", closedAt: 1 },
+    { status: "in_progress" }, { status: "working" },
+    { status: "in_progress", links: [{ ...dispatch, settledAt: 2 }] },
+    { status: "in_progress", links: [{ ...dispatch, state: "failed" }] },
+    { status: "in_progress", links: [{ ...dispatch, kind: "url" }] },
   ]) {
-    const r = item(patch);
-    assert.equal(r.bucket, bucket);
-    assert.equal(r.ask, ask ?? "Review draft");
-    assert.notEqual(r.turn, initial.turn);
-    assert.deepEqual(triageState(r, mark, 2), { activeTurn: r.turn });
+    const r = row([{ uid: "i", title: "API error: draft", updatedAt: 12, version: 7,
+      question: "Example?", chat: { id: "side" }, ...patch }]);
+    const { openItems, ...chatOnly } = r;
+    assert.deepEqual(chatOnly, original);
+    assert.deepEqual(triageState(transition(r), mark, 2), mark);
   }
 });
 
-test("P1-04 real item statuses, legacy aliases and terminal markers take precedence over assignment", () => {
-  for (const kind of ["owner", "bot", undefined]) {
-    const statuses = [
-      "planned",
-      "working",
-      "waiting",
-      "needs_you",
-      "in_progress",
-      "needs-you",
-      "done",
-      "canceled",
-      "cancelled",
-      "closed",
-    ];
-    const items = statuses.map((status, index) => ({
-      number: index + 1,
-      title: status,
-      status,
-      assignee: kind ? { kind } : undefined,
-    }));
-    const rows = assemble(
-      "local",
-      { worktrees: [] },
-      [],
-      [
-        {
-          name: "Atlas",
-          chats: [],
-          items: [
-            ...items,
-            ...items.map((r) => ({
-              ...r,
-              number: r.number + 10,
-              closedAt: 1,
-            })),
-          ],
-        },
-      ],
-    );
-    assert.deepEqual(
-      rows.map((r) => r.id),
-      [1, 2, 3, 4, 5, 6],
-    );
-    assert.deepEqual(
-      rows.map((r) => transition(r).bucket),
-      kind === "owner"
-        ? Array(6).fill("needs_you")
-        : ["idle", "working", "idle", "needs_you", "working", "needs_you"],
-    );
-    assert.ok(rows[0].planned);
-    assert.notEqual(rows[0].state, "working");
-    const summary = sessionSummary(
-      rows.map((r) => ({ ...r, bucket: transition(r).bucket })),
-    );
-    assert.equal(summary.counts.working, kind === "owner" ? 0 : 2);
-    assert.ok([...summary.rows, ...summary.inboxIdle].some((r) => r.planned));
+test("one active execution per linked conversation, no synthetic completion when it stops", () => {
+  const link = { kind: "dispatch", ref: "run", state: "working", startedAt: 42 };
+  const worker = { dispatchId: "run", workspace: "w", liveness: "live" };
+  const rows = (status, links, workers = []) => assemble("local", { worktrees: [] }, [], [{
+    name: "Atlas", chats: [{ id: "s" }], items: [{ status, chat: { id: "s" }, links }],
+  }], workers);
+  for (const status of ["working", "in_progress"]) {
+    for (const list of [rows(status, [link]), rows(status, [{...link, state: undefined}], [worker])]) {
+      assert.equal(list.length, 1);
+      const running = transition(list[0]);
+      assert.equal(running.bucket, "working");
+      assert.equal(running.started, 42);
+      const stopped = transition(rows("waiting", [link])[0], running);
+      assert.equal(stopped.bucket, "idle");
+      assert.equal(stopped.finished, false);
+    }
+    const stale = rows(status, [link], [{ ...worker, terminalState: "reclaimable" }]);
+    assert.equal(transition(stale[0]).bucket, "idle");
   }
+});
+
+test("requests stay within their host and bot, even for matching IDs and closed targets", () => {
+  const bot = name => ({ name, chats: [{ id: "home", home: true }, { id: "s", home: false }], items: [] });
+  const a = bot("Atlas"), b = bot("Nova");
+  a.items.push({ uid: "i", status: "needs_you", chat: { id: "s" }, title: "Draft" });
+  b.items.push({ uid: "i", status: "needs-you", chat: { id: "gone" }, title: "Review" });
+  const local = assemble("local", { worktrees: [] }, [], [a, b]);
+  const other = assemble("paired", { worktrees: [] }, [], [bot("Atlas")]);
+  assert.deepEqual([...local, ...other].map(r => r.input?.text),
+    [undefined, "Draft", "Review", undefined, undefined, undefined]);
+  assert.equal(new Set([...local, ...other].map(r => r.key)).size, 6);
 });
 
 for (const env of ["local", "paired"])
@@ -1367,3 +1325,44 @@ for (const env of ["local", "paired"])
         false,
       );
   });
+
+test("sleeping or completed workspaces are not ready, embedded and flat sessions still report activity", () => {
+  for (const patch of [{ status: "inactive" }, { workspaceStatus: "completed" }, { status: "active" }]) {
+    const rows = assemble("local", { worktrees: [{
+      ...patch, repoId: "r", worktreeId: "w", displayName: "Draft",
+      agents: [{ orcaSessionId: "active", state: "working" }],
+    }] }, [{ orcaSessionId: "flat", state: "done", worktreeId: "w" }], []);
+    const embedded = rows.find(r => r.id === "active"), flat = rows.find(r => r.id === "flat");
+    assert.equal(!!flat.resting, patch.status !== "active");
+    assert.equal(flat.resting, embedded.resting);
+    assert.equal(transition(embedded).bucket, "working");
+    assert.equal(transition(flat).bucket, "idle");
+  }
+});
+
+test("Sessions keeps open item labels under the right chat and orphans under Home", () => {
+  const items = [
+    { number: 1, title: "Plan", status: "planned", chat: { id: "closed" } },
+    { number: 2, title: "Wait", status: "waiting" },
+    { number: 3, title: "Run", status: "working", chatId: "side" },
+    { number: 4, title: "Choose", status: "needs-you", chat: { id: "side" } },
+    { number: 5, title: "Done", status: "done" },
+    { number: 6, title: "Old", status: "needs_you", closedAt: 1 },
+    { number: 7, title: "Skip", status: "cancelled" },
+  ].map(i => ({ ...i, description: "private details", links: [{ kind: "url" }] }));
+  const rows = assemble("local", { worktrees: [] }, [], [{
+    name: "Atlas", items, chats: [
+      { id: "home", home: true }, { id: "side" }, { id: "closed", closed: true },
+    ],
+  }]);
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows[0].openItems, [
+    { number: 1, title: "Plan", status: "planned" },
+    { number: 2, title: "Wait", status: "waiting" },
+  ]);
+  assert.deepEqual(rows[1].openItems, [
+    { number: 3, title: "Run", status: "in_progress" },
+    { number: 4, title: "Choose", status: "needs_you" },
+  ]);
+  assert.deepEqual(rows.map(r => transition(r).bucket), ["idle", "needs_you"]);
+});

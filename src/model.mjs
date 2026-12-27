@@ -19,8 +19,6 @@ export const sessionId = (id) =>
 export const validChatId = (id) => /^\w[\w-]*$/.test(id);
 
 export function interrupted(r) {
-  // Item text describes the task. Only an explicit failure is an error.
-  if (r.item) return ["failed", "error", "interrupted"].includes(r.state);
   const msg = String(r.reply || "").trim();
   if (
     msg === "NO_REPLY" ||
@@ -70,10 +68,28 @@ export function cleanupBlocked(r) {
   );
 }
 export function transition(r, old = {}, now = Date.now(), action) {
+  // Track the chat underneath temporary signals. Resolving a request or
+  // losing a dispatch must not manufacture a new reply or a completion.
+  const previous = old.chat ?? old;
+  const chat = (r.stale || r.statusUnknown) && previous.bucket
+    ? { ...previous, finished: false }
+    : chatTransition(r, previous, now, action);
+  if (!r.input && (!r.executing || chat.bucket === "needs_you")) return chat;
+  const bucket = r.input ? "needs_you" : "working";
+  return {
+    ...chat,
+    chat,
+    bucket,
+    turn: r.input ? hash([chat.turn, r.input.digest]) : chat.turn,
+    started: r.input ? null : chat.started || r.executing.since || old.started || now,
+    dismissed: false,
+    finished: false,
+  };
+}
+
+function chatTransition(r, old, now, action) {
   const reply = hash(r.reply || "");
-  const turn = r.item
-    ? "item:" + hash([r.state, r.title, r.version, r.lastEventId, r.ask, r.itemDetails])
-    : hash([r.ask, r.reply, r.outcome, r.interrupted, r.version, r.updated]);
+  const turn = hash([r.ask, r.reply, r.outcome, r.interrupted, r.version, r.updated]);
   const same = turn === old.turn;
   const failed = interrupted(r);
   const dismissed =
@@ -89,22 +105,19 @@ export function transition(r, old = {}, now = Date.now(), action) {
   const finished =
     old.bucket === "working" &&
     ["done", "completed", "idle"].includes(r.state) &&
-    !r.item &&
     visible;
   let bucket = "idle",
     viewedAt = old.viewedAt,
     away = r.active ? null : (old.away ?? now);
   if (failed && !dismissed) bucket = "interrupted";
   else if (
-    (!r.item && r.state === "waiting") ||
-    ["blocked", "permission", "needs_you", "needs-you"].includes(r.state)
+    ["waiting", "blocked", "permission", "needs_you", "needs-you"].includes(r.state)
   )
     bucket = "needs_you";
   else if (["working", "running", "in_progress"].includes(r.state))
     bucket = "working";
   else if (
     !dismissed &&
-    !r.item &&
     (finished ||
       (visible &&
         message &&
@@ -173,44 +186,82 @@ export function notice(r, s, old, settings, now, baseline, lang = "en") {
     : m.notificationHost.replace("{host}", () => r.env);
   return `${r.name?.trim() || m.worker} · ${title}${host}`;
 }
-// Only explicit dispatch links belong to this item. A shared chat, workspace
-// or bot can have many unrelated runs. Prefer active work over past failures.
-function itemProgress(i, need) {
-  const workers = (Array.isArray(i.links) ? i.links : [])
-    .filter((link) => link?.kind === "dispatch")
-    .sort((a, b) =>
-      (b.settledAt || b.startedAt || 0) - (a.settledAt || a.startedAt || 0) ||
-      String(a.ref).localeCompare(String(b.ref)),
-    );
-  const input = workers.find((w) => ["needs_you", "needs-you"].includes(w.state));
-  const running = workers.find((w) => w.state === "working");
-  let state = i.status;
-  if (need || input) state = "needs_you";
-  else if (running || ["working", "in_progress"].includes(i.status))
-    state = "working";
-  else if (workers[0]?.state === "failed") state = "failed";
+function liveWorker(w) {
+  return w.liveness === "live" &&
+    !["succeeded", "failed", "abandoned", "stopped", "done", "completed", "canceled", "cancelled"].includes(w.state) &&
+    !["reclaimable", "released"].includes(w.terminalState);
+}
 
-  const worker = input || running || (state === "failed" ? workers[0] : null);
-  const question = i.question;
-  const ask = [
-    question?.text, question?.body, question?.gist, question,
-    worker?.reason, worker?.report?.subject, worker?.title,
-    i.wait?.text, i.description, i.descriptionSnippet, i.doneMeans,
-  ].find((text) => typeof text === "string" && text.trim());
+export function requestsInput(item) {
+  if (item.closedAt != null) return false;
+  // Older responses sometimes only supply an assignee. An explicit status
+  // always wins, including planned, waiting and terminal states.
+  return ["needs_you", "needs-you"].includes(item.status) ||
+    (item.status == null && item.assignee?.kind === "owner");
+}
+
+function inputSummary(items) {
+  const time = (i) => i.updatedAt || i.lastActivityAt || i.createdAt || 0;
+  const latest = items.reduce((a, b) => time(b) > time(a) ? b : a);
+  const q = latest.question;
+  const text = [q?.text, q?.body, q?.gist, q, latest.title]
+    .find((v) => typeof v === "string" && v.trim())?.trim() || "";
   return {
-    state,
-    ask,
-    version: i.version,
-    // The list reports comment events by ID, without their message bodies.
-    lastEventId: i.lastEventId,
-    // Keep changes behind the visible summary detectable without exposing
-    // complete worker reports, chat metadata or polling timestamps.
-    itemDetails: hash([
-      i.status, i.description ?? i.descriptionSnippet, i.doneMeans, i.wait?.text,
-      question?.eventId, question?.partiallyAnswered,
-      workers.map((w) => [w.ref, w.latest, w.state]),
-    ]),
+    count: items.length,
+    text,
+    updated: time(latest),
+    // Detect changes to any request without exposing the item's full history.
+    digest: hash(items.map((i) => hash([
+      i.uid ?? i.id ?? i.number, i.version, i.lastEventId, i.title, i.question,
+      i.description ?? i.descriptionSnippet, time(i),
+    ])).sort()),
   };
+}
+
+// Called once per bot on one host. Never infer an execution link from a
+// shared workspace, chat title or bot name.
+function attachSignals(bot, chats, dispatches, linked, alerts, itemOwners) {
+  const home = [...chats.values()].find((r) => r.home);
+  const requests = new Map();
+  for (const i of bot.items) {
+    if (i.closedAt != null) continue;
+    const status = requestsInput(i) ? "needs_you" :
+      i.status === "working" ? "in_progress" : i.status;
+    if (!["needs_you", "in_progress", "waiting", "planned"].includes(status)) continue;
+    const chatId = sessionId(i.chat?.id ?? i.chatId);
+    if (chatId) itemOwners.set(chatId, bot.name);
+    const row = chats.get(chatId) ?? home;
+    // These are labels for the Sessions tree only. They never acquire a
+    // session key, triage record, notification or navigation target of their own.
+    if (row) {
+      (row.openItems ??= []).push({
+        number: Number.isSafeInteger(i.number) || (typeof i.number === "string" && /^\d+$/.test(i.number))
+          ? i.number : null,
+        title: typeof i.title === "string" ? i.title.trim() : "",
+        status,
+      });
+    }
+    if (status === "needs_you") {
+      if (!requests.has(row)) requests.set(row, []);
+      requests.get(row).push(i);
+    }
+    if (!row || status !== "in_progress") continue;
+    for (const link of Array.isArray(i.links) ? i.links : []) {
+      if (link?.kind !== "dispatch" || link.settledAt != null) continue;
+      const worker = dispatches.get(link.ref);
+      if (worker ? !liveWorker(worker) :
+          !["working", "running", "in_progress"].includes(link.state)) continue;
+      if (worker) linked.add(worker);
+      const since = link.startedAt || i.updatedAt || i.createdAt;
+      if (!row.executing || since < row.executing.since)
+        row.executing = { since };
+    }
+  }
+  for (const [row, items] of requests) {
+    const input = inputSummary(items);
+    if (row) row.input = input;
+    else alerts.push({ name: bot.name, input });
+  }
 }
 
 // Compare Windows paths consistently even when the worker runs on a Unix
@@ -230,13 +281,14 @@ export function assemble(
   envId = env,
   statusPartial = false,
   rosterPartial = bots.some((b) => b.chatsFailed),
+  alerts = [],
 ) {
   const rows = [],
     live = new Map(),
     names = new Map(),
     botWorkspaces = new Map(),
     homesById = new Map(),
-    projectWorktreeIds = new Set(),
+    projectWorktrees = new Map(),
     itemOwners = new Map(),
     used = new Set();
   const explicitUnread = new Set();
@@ -267,7 +319,7 @@ export function assemble(
       homesById.set(worktreeKey(w.worktreeId), w);
       if (w.bot) botWorkspaces.set(w.bot, w.worktreeId);
     } else if (typeof w.worktreeId === "string" && w.worktreeId.trim()) {
-      projectWorktreeIds.add(worktreeKey(w.worktreeId));
+      projectWorktrees.set(worktreeKey(w.worktreeId), w);
     }
     // A workspace dot belongs to one completion, not every tab in the folder.
     const hasTabDot = w.agents?.some(
@@ -308,23 +360,26 @@ export function assemble(
     }
   }
   function add(r) {
-    const workspaceKey = worktreeKey(r.workspaceId);
-    rows.push({
+    const workspaceKey = worktreeKey(r.workspaceKey ?? r.workspaceId);
+    const row = {
       ...r,
       ...(workspaceKey !== r.workspaceId && { workspaceKey }),
       env,
       envId,
       key: JSON.stringify([
         envId,
-        (r.isBot || r.item ? r.name : worktreeKey(r.name)) || r.id,
-        r.item ? "item" : "chat",
+        (r.isBot ? r.name : worktreeKey(r.name)) || r.id,
+        "chat",
         r.id,
       ]),
-    });
+    };
+    rows.push(row);
+    return row;
   }
   function chat(id, name, c = {}, isBot = false, shortId, stale = false) {
     const a = live.get(id) || {},
       w = a.w || {};
+    const project = a.w || projectWorktrees.get(worktreeKey(a.worktreeId)) || {};
     const state = a.state || c.state;
     // A chat roster is not a substitute for the runtime when a source failed.
     const statusUnknown = (!a.state && statusPartial) || state === "unknown";
@@ -335,7 +390,7 @@ export function assemble(
       !isBot &&
       a.kind === "chat" &&
       !a.w &&
-      !projectWorktreeIds.has(worktreeKey(a.worktreeId));
+      !projectWorktrees.has(worktreeKey(a.worktreeId));
     const title = c.home
       ? ""
       : c.title ||
@@ -370,7 +425,7 @@ export function assemble(
           source?.name ||
           (!isBot && w.bot) ||
           null);
-    add({
+    const row = add({
       id,
       name,
       title,
@@ -393,11 +448,14 @@ export function assemble(
         null,
       terminalId: handle(a),
       paneKey: a.paneKey || null,
-      project: w.repo || a.repo || w.displayName || a.workspace,
-      projectId: w.repoId,
+      project: project.repo || a.repo || project.displayName || a.workspace,
+      projectId: project.repoId || a.repoId,
+      ...(!isBot && w.identity?.key && w.worktreeId && { workspaceKey: w.worktreeId }),
+      ...(!isBot && (project.status === "inactive" || project.workspaceStatus === "completed") &&
+        { resting: true }),
       worktree:
-        w.workspaceKind === "git" && !w.isMainWorktree && !mainPaths.has(worktreeKey(w.path))
-          ? w.displayName || w.branch
+        project.workspaceKind === "git" && !project.isMainWorktree && !mainPaths.has(worktreeKey(project.path))
+          ? project.displayName || project.branch
           : undefined,
       path: w.path || a.cwd || "",
       branch: w.branch || "",
@@ -418,9 +476,13 @@ export function assemble(
         !stale && !statusUnknown && !ownershipUnknown && (isBot || a.kind === "chat"),
     });
     used.add(id);
+    return row;
   }
+  const dispatches = new Map(workers.filter((w) => w.dispatchId).map((w) => [w.dispatchId, w]));
+  const linked = new Set();
   for (const b of bots) {
-    const open = b.chats.filter((c) => !c.closed);
+    const chats = new Map();
+    const open = b.chats.filter((c) => !c.closed && c.closedAt == null);
     const titles = new Set(),
       duplicates = new Set();
     for (const c of open) {
@@ -430,49 +492,16 @@ export function assemble(
     for (const c of open) {
       const ambiguous = !c.home && (!c.title || duplicates.has(c.title));
       const id = sessionId(c.id);
-      chat(
+      chats.set(id, chat(
         id,
         b.name,
         c,
         true,
         ambiguous ? id.slice(0, 8) : undefined,
         b.chatsFailed,
-      );
+      ));
     }
-    for (const i of b.items) {
-      const chatId = sessionId(i.chat?.id);
-      if (chatId) itemOwners.set(chatId, b.name);
-      if (
-        i.closedAt != null ||
-        ["closed", "done", "canceled", "cancelled"].includes(i.status)
-      )
-        continue;
-      const need =
-        ["needs-you", "needs_you"].includes(i.status) ||
-        i.assignee?.kind === "owner";
-      if (
-        !need &&
-        !["planned", "working", "waiting", "in_progress"].includes(i.status)
-      )
-        continue;
-      add({
-        id: i.uid ?? i.id ?? i.number,
-        item: true,
-        ...(b.chatsFailed && i.chat?.id && { stale: true }),
-        ...(i.status === "planned" && { planned: true }),
-        chatId: chatId || undefined,
-        chatTitle: i.chat?.title,
-        workspaceId: botWorkspaces.get(b.name) || null,
-        name: b.name,
-        title: [i.number != null && "#" + i.number, i.title]
-          .filter(Boolean)
-          .join(" · "),
-        ...itemProgress(i, need),
-        related: true,
-        updated: i.updatedAt,
-        start: i.createdAt,
-      });
-    }
+    attachSignals(b, chats, dispatches, linked, alerts, itemOwners);
   }
   for (const [id, a] of live) {
     if (!id || used.has(id) || names.has(id)) continue;
@@ -491,7 +520,6 @@ export function assemble(
     candidates = new Set(),
     unmatched = [];
   for (const row of rows) {
-    if (row.item) continue;
     for (const id of [row.id, row.terminalId, row.paneKey])
       if (id) handles.set(sessionId(id), row);
     if (!row.isBot && ["working", "running", "in_progress"].includes(row.state))
@@ -499,22 +527,24 @@ export function assemble(
   }
   const seen = new Set();
   for (const w of workers) {
-    if (
-      w.liveness !== "live" ||
-      ["succeeded", "failed", "abandoned", "stopped"].includes(w.state) ||
-      w.terminalState === "reclaimable"
-    )
-      continue;
     const ids = [w.terminal, w.terminalId, w.orcaSessionId]
       .map(sessionId)
       .filter(Boolean);
+    const pane = ids.map((id) => handles.get(id)).find(Boolean);
+    if (!liveWorker(w)) {
+      // Historical dispatches only identify their own session. A recycled
+      // terminal or a shared workspace may already belong to another chat.
+      const id = sessionId(w.orcaSessionId ||
+        (typeof w.terminal === "string" && /^(?:chat:)?orca_session_id:/.test(w.terminal) && w.terminal));
+      if (id && handles.get(id)?.id === id) handles.get(id).related = true;
+      continue;
+    }
     if (ids.some((id) => seen.has(id))) continue;
     for (const id of ids) seen.add(id);
-    const pane = ids.map((id) => handles.get(id)).find(Boolean);
     if (pane) {
       pane.related = true;
       candidates.delete(pane);
-    } else unmatched.push(w);
+    } else if (!linked.has(w) && w.workspace) unmatched.push(w);
   }
   for (const w of unmatched) {
     const workspace = worktreeKey(w.workspace);
@@ -530,7 +560,12 @@ export function assemble(
       candidates.delete(pane);
       continue;
     }
+    const project = projectWorktrees.get(workspace);
+    if (homesById.has(workspace)) continue;
     add({
+      projectId: project?.repoId,
+      project: project?.repo || project?.displayName || w.repo,
+      worktree: project && !project.isMainWorktree ? project.displayName : undefined,
       id:
         w.dispatchId ??
         w.taskId ??
@@ -570,7 +605,7 @@ export function sessionSummary(sessions) {
     const row = bucket === source.bucket ? source : { ...source, bucket };
     counts[row.bucket]++;
     if (row.bucket !== "idle") {
-      if (row.isBot || row.item)
+      if (row.isBot)
         active.add(botKey(row.envId ?? row.env, row.name));
       if (row.delegatedFrom)
         active.add(botKey(row.envId ?? row.env, row.delegatedFrom));
@@ -593,10 +628,6 @@ export function sessionSummary(sessions) {
 // only deadline or a new hand-raise (needs_you / interrupted) wakes early.
 export function triageState(r, previous = {}, now = Date.now(), action = {}) {
   const t = { ...previous };
-  // Legacy hashes mixed chat replies with item data. Rebase once on the
-  // first verified quiet observation; never suppress work, input or errors.
-  if (r.item && r.bucket === "idle" && /^[a-f0-9]{20}$/.test(t.settledTurn))
-    t.settledTurn = r.turn;
   const entered = t.bucket !== r.bucket;
   const wake = () => {
     delete t.snoozedUntil;

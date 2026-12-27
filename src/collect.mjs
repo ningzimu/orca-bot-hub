@@ -9,8 +9,8 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
-import { createAvatarLoader } from "./avatars.mjs";
-import { assemble } from "./model.mjs";
+import { createAvatarLoader, createProjectCatalog } from "./avatars.mjs";
+import { assemble, requestsInput } from "./model.mjs";
 import { messages } from "./i18n.mjs";
 export { createAvatarLoader };
 const exec = promisify(execFile);
@@ -325,13 +325,29 @@ export function collector(
 ) {
   const pending = new Map(),
     startIndex = new Map(),
+    unresolved = new Map(),
+    catalogs = new Map(),
     cache = new Map();
   const lifetime = new AbortController();
+  const projectCatalog = createProjectCatalog();
   const loadAvatars = createAvatarLoader(lifetime.signal, exec, {
     cliPath: () => {
       try { return resolveCli(settings().orcaCliPath); } catch { return null; }
     },
   });
+  // A missing page is not evidence that an outstanding question was answered.
+  // Keep positive observations separate from the complete 10 s list cache.
+  function retainRequests(key, bot, partial) {
+    const id = (i) => i.uid ?? i.id ?? i.number;
+    if (partial && unresolved.has(key)) {
+      const seen = new Set(bot.items.map(id));
+      for (const i of unresolved.get(key))
+        if (!seen.has(id(i))) bot.items.push(i);
+    }
+    const requests = bot.items.filter(requestsInput);
+    if (requests.length) unresolved.set(key, requests);
+    else unresolved.delete(key);
+  }
   async function collect({ env, envId, alias }, signal, limit, fresh) {
     const failedChats = new Set(),
       failedItems = new Set();
@@ -469,6 +485,7 @@ export function collector(
             signal.throwIfAborted();
             failed.add(b.name);
           }
+          if (items) retainRequests(key, bots[index], failed.has(b.name));
         }
       }
       await Promise.all(Array.from({ length: Math.min(4, count) }, next));
@@ -500,13 +517,45 @@ export function collector(
         throw cliError("cliWrong");
       return value;
     };
-    const [work, agents, directory, workers] = await Promise.allSettled([
-      source("worktrees", "worktree", "ps", "--limit", "10000"),
+    const worktrees = source("worktrees", "worktree", "ps", "--limit", "10000");
+    // Optional decoration cannot invalidate a healthy poll. Start as soon as
+    // workspace IDs are known and bound both CLI and image decoding time.
+    const catalog = worktrees.then(async (ps) => {
+      if (!ps.worktrees.some((w) => w.repoId && !w.botHome && !w.hostId?.startsWith("runtime:")))
+        return;
+      const prior = catalogs.get(envId);
+      if (prior && Date.now() - prior.at < 30000) return prior;
+      const budget = Math.min(env === "local" ? 800 : 1800, cutoff - Date.now());
+      if (budget <= 0) return prior;
+      const stop = new AbortController();
+      const token = AbortSignal.any([signal, stop.signal]);
+      const timer = setTimeout(() => stop.abort(), budget);
+      let result = prior;
+      try {
+        const load = async () => {
+          const page = await call(envId, ["repo", "list"], token);
+          if (!Array.isArray(page?.repos) || incompleteSource(page)) return prior;
+          return projectCatalog(page.repos, token);
+        };
+        result = await Promise.race([load(), new Promise((resolve) =>
+          token.addEventListener("abort", () => resolve(prior), { once: true }))]);
+      } catch {
+        // Older CLIs can still use the project name from worktree ps.
+      } finally {
+        clearTimeout(timer);
+        stop.abort();
+      }
+      if (!signal.aborted) catalogs.set(envId, { ...result, at: Date.now() });
+      return result;
+    });
+    const [work, agents, directory, workers, icons] = await Promise.allSettled([
+      worktrees,
       source("agents", "agent", "list"),
       source("bots", "bot", "list").then(fetchBots),
       env === "local"
         ? paged("workers", ["orchestration", "worker-list"])
         : null,
+      catalog,
     ]);
     signal.throwIfAborted();
     const errors = [work, agents, directory, workers]
@@ -527,6 +576,7 @@ export function collector(
       !agents.value ||
       incompleteSource(ps) ||
       incompleteSource(a);
+    const alerts = [];
     const rows = assemble(
       env,
       ps,
@@ -536,8 +586,19 @@ export function collector(
       envId,
       statusPartial,
       rosterPartial,
+      alerts,
     );
     signal.throwIfAborted();
+    const projectImages = new Map();
+    for (const row of rows) {
+      if (row.isBot) continue;
+      const repo = icons.value?.projects?.get(row.projectId);
+      if (!repo) continue;
+      if (repo.name) row.project = repo.name;
+      row.projectIcon = repo.icon;
+      if (repo.icon.hash)
+        projectImages.set(repo.icon.hash, icons.value.images.get(repo.icon.hash));
+    }
     const { avatars, avatarHashes } = await loadAvatars(
       env,
       ps,
@@ -571,18 +632,22 @@ export function collector(
       failedBots: [...new Set([...failedChats, ...failedItems])],
       avatars,
       avatarHashes,
+      projectImages,
+      alerts,
       rows,
       at: Date.now(),
     };
   }
   function cancel(envId) {
     startIndex.delete(envId);
+    catalogs.delete(envId);
     loadAvatars.cancel(envId);
     const job = pending.get(envId);
     pending.delete(envId);
     job?.control.abort();
-    for (const key of cache.keys())
-      if (JSON.parse(key)[0] === envId) cache.delete(key);
+    for (const map of [cache, unresolved])
+      for (const key of map.keys())
+        if (JSON.parse(key)[0] === envId) map.delete(key);
   }
   function poll(target, fresh = false) {
     if (lifetime.signal.aborted) return;

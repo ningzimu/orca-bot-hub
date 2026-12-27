@@ -23,11 +23,11 @@ https://github.com/user-attachments/assets/f8b88a66-28c7-4f8e-8821-a19d9e3731e0
 - **Stop tab-hopping just to see who finished**
   When multiple bots and project worktrees are running—often split across a work laptop and a home machine—it is easy to miss who is blocked waiting on your decision or who hit an error. **Inbox** floats everything that needs you to the top while active and finished sessions stay tucked underneath, so you can clear your queue down to `Inbox Zero`.
 - **Jump straight back into context without digging**
-  Bot home chats, side chats, open items, and project worktrees stay in a stable per-machine layout in **Sessions**—no jumping rows every time a status updates. Narrow down to one machine or just Bots / Projects, and Bot Hub remembers your view the next time you open the sidebar.
+  **Sessions** groups chats and project worktrees by machine. Expand a conversation to see its open Orca items. Bot Hub remembers your machine and scope the next time you open the sidebar.
 - **Clean up old side chats without killing live work**
   Finished side chats pile up fast, yet closing them by hand feels risky. Right-click to close a single side chat right away, or sweep chats older than 3 or 7 days after confirming a summary dialog showing the machine, bot, age threshold, and count. Active or waiting chats are automatically protected, and Orca always preserves history so you can reopen any chat later.
 - **Glance at the whole picture without missing urgent alerts**
-  Want an ambient overview off to the side? Switch to the day/night **Forest Courtyard** to see at a glance who needs input, who is working, and who is free. Even when you filter the panel down to a single machine or search query, Orca's bottom status bar always totals urgent items across every connected host.
+  The day/night **Forest Courtyard** shows who needs input, who is working, and who is free. Orca’s bottom status bar keeps global session totals across all connected hosts, even when you narrow the panel to one machine.
 
 *Works out of the box on a single machine (the machine dropdown hides automatically) and adds paired hosts as soon as you connect them. UI, status bar, and notifications support English and Simplified Chinese, following Orca's language automatically.*
 
@@ -35,12 +35,12 @@ https://github.com/user-attachments/assets/f8b88a66-28c7-4f8e-8821-a19d9e3731e0
 
 ## Three Views, Three Daily Rhythms
 
-All three views share one top bar with a machine filter, a scope switch (`All` / `Bots` / `Projects`), instant search, and six live status counters (`Needs you`, `Error`, `Working`, `New replies`, `Idle`, `Read`) that update with your current filter.
+All three views share a machine filter, a scope switch (`All` / `Bots` / `Projects`), instant search, and six status counters. Each bot chat or project session counts once, however many items it has. Select a counter to see the matching sessions.
 
 | View | Role | Reach for it when you want to… |
 | --- | --- | --- |
 | **1. Inbox** *(default)* | Unified triage queue | Act on replies waiting for a decision, pin active threads, snooze what can wait, and work down to `Inbox Zero` |
-| **2. Sessions** | Machine → Bot / Project tree | Locate a specific bot home chat, side chat, open item, git worktree, or worker, and close old side chats safely |
+| **2. Sessions** | Machine → Bot / Project tree | Find a chat and its open items, jump to a worktree, or close old side chats safely |
 | **3. Courtyard** | Four-zone live overview | Keep a calm visual pulse on who needs attention, who has been read, who is working, and which bots are ready |
 
 ### 1. Inbox *(Default)*
@@ -60,9 +60,9 @@ All three views share one top bar with a machine filter, a scope switch (`All` /
 
 </details>
 
-- **Decisions first, noise at the bottom**: Pinned threads stay on top, followed by items waiting on your input, interruptions, and new replies. When nothing needs you, Inbox settles into `Inbox Zero`.
-- **Bottom-docked shelves**: `Working`, `Snoozed`, and `Done` stay neatly tucked at the bottom (`Done` collapses to a single summary line). When you search or filter and only bottom items match, they lift straight to the top—and clicking the `Working` counter in the top bar reveals every active run, including pinned and snoozed ones.
-- **Keep Orca items open** while clearing your inbox. Choose `Dismiss locally` on a `Planned` or `Waiting` item to move it to `Done` in Bot Hub. It returns when someone edits it, adds a comment or starts a linked worker. Chat replies only affect the chat. Click the item to open that chat, or choose `Restore to Inbox` to bring the item back.
+- **Decisions first.** Pinned conversations stay on top, followed by chats that need your input, interruptions and new replies. When nothing needs you, you’ll see `Inbox Zero`.
+- **Switch machines or choose Projects** and `Working`, `Snoozed` and `Done` stay at the bottom with counts for that scope. `Done` starts collapsed. Only a search or a status selection can lift matching shelves to the top.
+- **One conversation, one decision queue.** A `Needs you` item wakes its chat and shows the latest question and the number of requests. You can mark it done or snooze it again once all requests are resolved and the chat allows it. A running worker keeps its chat in `Working`. Plans, waiting items and inactive tasks stay quiet.
 - **Pin any row**, including `Working` and `Needs you` rows, which cannot be dismissed. For finished chats, `Mark done` clears the current reply until a new one arrives.
 - **Snooze a thread** for 30 minutes, 1 hour, 3 hours or until 9:00 tomorrow. All rows except `Needs you` can move to `Snoozed`. Active runs still count as `Working` in the header, status bar, **Sessions**, **Courtyard** and side-chat protections. Normal completion stays quiet until the reminder. A new `Needs you` or error wakes the thread early.
 - **No accidental clicks**: If a background update shifts rows just as you move to click, moved rows pause briefly so you do not open the wrong conversation.
@@ -84,7 +84,8 @@ All three views share one top bar with a machine filter, a scope switch (`All` /
 
 </details>
 
-- **Stable layout for muscle memory**: Bots and project repositories stay grouped per machine in a consistent order instead of jumping around on every status update. Duplicate bot names across machines stay cleanly separated.
+- **Bot → chat → open items.** Click the count beside a chat to see item numbers, titles and statuses. Requests for input expand by default. Click an item to open its chat. Items with no available chat appear under that bot’s Home chat. If Home is unavailable too, a warning directs you to Orca Items.
+- **Recognize projects** by their Orca names, colors and local icons across all views. A project with an external image uses a colored badge. Bot Hub never downloads the image.
 - **One-click focus across machines**: Click any local chat or terminal to jump right to it. For paired machines, Bot Hub focuses remotely when possible—or opens the mirrored workspace locally with a bottom preview bar (snippet + short ID) so you can spot the exact tab.
 - **Safe side-chat cleanup** *(requires Orca `1.4.321+` on both machines)*: Right-click a side chat to close it directly, or right-click a bot header to sweep chats older than **3 days** or **7 days** after confirming a summary dialog. Active, waiting, and home chats are protected automatically, and closed chats remain reopenable in Orca's history.
 
@@ -107,7 +108,8 @@ All three views share one top bar with a machine filter, a scope switch (`All` /
 
 - **Day & night scenes**: Automatically switches between daylight and nighttime forest courtyard artwork to match Orca's light or dark theme.
 - **Four intuitive zones**: **Needs attention** (with one-click **Read all** and **Retry**), **Read** (auto-clears after you move on, or click **Clear**), **Working** (live active bots and project sessions), and **Ready** (idle bots waiting for the next task).
-- **Idle projects** appear in **Ready** when there are no bots in view. Choose **Projects** to see them alongside other project sessions on a machine with bots.
+- **Each active session has its own shortcut.** Hover or focus a shortened name to see it scroll into view. With reduced motion enabled, use the full tooltip.
+- **Ready** shows idle projects when you select **Projects** or have no bots in view. Each awake, unfinished worktree appears at most once. Past delegated runs stay off the lawn. Find all idle sessions in **Sessions** or select **Idle**.
 - **Automatic pagination**: Crowded zones paginate cleanly while keeping zone totals and batch actions accurate across every matching page.
 
 ---
@@ -159,7 +161,7 @@ orca plugin uninstall ningzimu.bot-hub
 | Where | Action | Result |
 | --- | --- | --- |
 | Any Inbox or Sessions row | **Click** | Jump straight to that chat or terminal |
-| Any Inbox or Sessions row | **Right-click** | Pin, Mark done (chat) or Dismiss locally (item) *(unless Working or Needs you)*, Snooze (`30m` / `1h` / `3h` / `Tomorrow 9:00`, *except `Needs you`*), Resume if interrupted, Copy ID / latest reply / path / branch, or Close side chat |
+| Conversation in Inbox or Sessions | **Right-click** | Pin, Mark done *(unless Working or Needs you)*, Snooze (`30m` / `1h` / `3h` / `Tomorrow 9:00`, *except Needs you*), Resume if interrupted, Copy ID / latest reply / path / branch, or Close side chat |
 | Sessions bot header | **Right-click** | Sweep side chats older than **3 days** or **7 days** |
 | Focused Inbox row | `Enter` / `Space` | Open the selected session |
 | Context menu | `↑` / `↓`, `Enter` | Navigate and trigger menu items |
@@ -185,7 +187,7 @@ Adjust these anytime under **Orca Settings → Plugins → Bot Hub for Orca**:
 | **Refresh interval** (`pollIntervalSeconds`) | `5` seconds (`3`–`60`) | How often Bot Hub refreshes in the background |
 | **Orca CLI executable** (`orcaCliPath`) | *(auto-detect)* | Optional absolute path if Orca CLI is installed in a custom location |
 
-*Desktop alerts are off by default. Your saved choices carry over when you update. Local alerts use `Name · Status` (for example, `Atlas · Done`), paired machines append the machine name in parentheses (for example, `Atlas · Needs you (Studio)`), and the body shows the session title or a concise `Home chat` / `Item` label.*
+*Desktop alerts are off by default. Your saved choices carry over when you update. Local alerts show `Name · Status` (for example, `Atlas · Done`). Paired machines add the machine name in parentheses. The body shows the session title or `Home chat`.*
 
 ---
 

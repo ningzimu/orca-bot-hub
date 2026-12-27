@@ -189,23 +189,18 @@ for (const lang of ["en", "zh-CN"])
         run("[relative(60000),relative(3600000),relative(86400000)].join()"),
         lang === "en" ? "1m,1h,1d" : "1分,1时,1天",
       );
-      run(`model.inboxIdle.push({id:"plan",key:"plan",name:"Atlas",env:"local",item:true,
-        state:"planned",planned:true,title:"Plan check",bucket:"idle"});
-        mode=TREE;$("#find").value="Plan check";render(model)`);
-      assert.ok(get("main").innerHTML.includes(m.planned));
-      run(`const plan = model.inboxIdle.at(-1);
-        Object.assign(plan, {state:"waiting",planned:false,ask:"Await review"});
-        render(model)`);
-      assert.ok(get("main").innerHTML.includes(m.itemWaiting));
-      run("mode=INBOX;render(model);openCtx(plan)");
-      assert.ok(get("main").innerHTML.includes(m.itemWaiting));
-      assert.ok(get("main").innerHTML.includes("Await review"));
-      assert.ok(get("main").innerHTML.includes(`title="${m.dismissItem}"`));
-      assert.ok(get("#ctxmenu").innerHTML.includes(m.dismissItem));
-      assert.ok(!get("#ctxmenu").innerHTML.includes(m.copyReply));
-      run("plan.settled=true;render(model);openCtx(plan)");
-      assert.ok(get("main").innerHTML.includes(`title="${m.restoreItem}"`));
-      assert.ok(get("#ctxmenu").innerHTML.includes(m.restoreItem));
+      run(`const question = model.rows.find(r=>r.bucket==="needs_you");
+        question.input={text:"Confirm draft?",count:2};
+        $("#find").value="Confirm draft";`);
+      for (const mode of [3, 4, 0]) {
+        run("mode=" + mode + ";render(model)");
+        assert.ok(get("main").innerHTML.includes(m.multipleInputs.replace("{n}", "2")));
+        assert.ok(get("main").innerHTML.includes("Confirm draft?"));
+        check(get("main").innerHTML);
+      }
+      run("mode=INBOX;render(model);openCtx(question)");
+      assert.ok(!get("#ctxmenu").innerHTML.includes(m.settle));
+      assert.ok(!get("#ctxmenu").innerHTML.includes(m.snooze));
       run('$("#find").value="";mode=INBOX;render(model)');
       assert.equal(
         run('snippetOf("a".repeat(87)+"👩🏿‍🔬end")'),

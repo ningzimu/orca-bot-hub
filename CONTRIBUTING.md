@@ -23,7 +23,7 @@ src/collect.mjs  ──▶  src/model.mjs  ──▶  src/worker.mjs  ◀──�
 | `src/collect.mjs` | Cross-platform Orca CLI discovery, per-host polling (4 concurrent bot queries with wave deadlines & rotation, `nextCursor` pagination) |
 | `src/avatars.mjs` | Local and opt-in SSH portraits, thumbnail queue, in-memory cache and per-sheet replies |
 | `src/mascots.mjs` | Static bitmap and outfit lookup in the local Orca installation |
-| `src/model.mjs` | Assembles bot chats, open items (`planned`/`working`/`waiting`/`needs_you`), worktrees, and workers into normalized rows; bucket state machine, triage wake-up logic, `closeBlocked`/`cleanupBlocked`, and notification gating |
+| `src/model.mjs` | Assembles bot chats and project sessions, attaching open items and worker activity to their conversations; bucket state machine, triage wake-up logic, `closeBlocked`/`cleanupBlocked`, and notification gating |
 | `src/worker.mjs` | Orca `trusted-worker` lifecycle, fail-closed settings gating, events/commands/status bar integration, `filters.v1` persistence, chunked snapshot delivery, action dispatch (`open`, `retry`, triage, `filters.set`) |
 | `src/storage.mjs` | Atomic `inbox.v2` persistence with deflate compression and 7-day orphan pruning, plus `filters.v1` normalization |
 | `src/close.mjs` | `1.4.321+` version checks on both local and target hosts, roster & activity re-verification, batch `bot chats close`, and refusal reason mapping |

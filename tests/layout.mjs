@@ -510,21 +510,54 @@ function exercise() {
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
     );
   if (focusRow.tabIndex !== 0 || clicks !== 2) result.auditErrors++;
-  const waiting = {
-    key: "item", id: "item", env: "local", name: "Atlas", item: true,
-    title: "Review pending ".repeat(20), ask: "Wait for feedback ".repeat(20),
-    state: "waiting", bucket: "idle",
+  const question = {
+    ...child, bucket: "needs_you", reply: "Old answer",
+    input: { count: 3, text: "Review draft? ".repeat(20) },
   };
-  render({ hosts, ...sessionSummary([waiting]) });
-  const itemRow = document.querySelector(".inbox-top .thread");
-  if (itemRow?.querySelector(".t-status")?.textContent !== ui.itemWaiting ||
-      itemRow?.querySelector('[data-action="settle"]')?.title !== ui.dismissItem ||
-      itemRow.scrollWidth > itemRow.clientWidth) result.auditErrors++;
-  context(itemRow);
-  const dismiss = document.querySelector('#ctxmenu [data-ctx="settle"] span');
-  if (dismiss?.textContent !== ui.dismissItem || dismiss.scrollWidth > dismiss.clientWidth)
+  render({ hosts, ...sessionSummary([question]) });
+  const questionRow = document.querySelector(".inbox-top .thread");
+  if (!questionRow?.textContent.includes(ui.multipleInputs.replace("{n}", "3")) ||
+      !questionRow.textContent.includes("Review draft?") ||
+      questionRow.textContent.includes("Old answer") ||
+      questionRow.querySelector('[data-action="settle"],[data-action="later"]') ||
+      questionRow.scrollWidth > questionRow.clientWidth) result.auditErrors++;
+  context(questionRow);
+  if (document.querySelector('#ctxmenu [data-ctx="settle"],#ctxmenu .ctx-snooze'))
     result.overlayErrors++;
   document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  const summaryBeforeItems = document.querySelector("#summary").textContent;
+  const childItems = ["planned", "waiting", "in_progress", "needs_you"].map((status, i) =>
+    ({ status, number: 1000 + i, title: "Example long title ".repeat(12) }));
+  render({ hosts, ...sessionSummary([
+    { ...bots[0], openItems: childItems.slice(0, 3) },
+    { ...question, openItems: childItems.slice(3) },
+  ]) });
+  const withHome = document.querySelector("#summary").textContent;
+  if (withHome === summaryBeforeItems || document.querySelector(".item-link")) result.auditErrors++;
+  treeExpansion.clear();
+  buttons[1].click();
+  const expanded = () => document.querySelectorAll(".item-link");
+  const counts = document.querySelectorAll(".item-count");
+  if (counts.length !== 2 || expanded().length !== 1 ||
+      counts[0].getAttribute("aria-expanded") !== "false" ||
+      counts[1].getAttribute("aria-expanded") !== "true") result.auditErrors++;
+  counts[0].click();
+  if (expanded().length !== 4 || document.querySelectorAll(".tree [data-key]").length !== 2 ||
+      document.querySelector("#summary").textContent !== withHome) result.auditErrors++;
+  for (const item of expanded()) {
+    const parent = item.parentNode.previousElementSibling.querySelector(".leaf");
+    const status = item.querySelector(".item-status");
+    if (box(item).left <= box(parent).left || item.scrollWidth > item.clientWidth ||
+        box(item).right > innerWidth || box(item.querySelector(".tree-label")).width < 20 ||
+        status.scrollWidth > status.clientWidth || item.dataset.parent !== parent.dataset.key ||
+        !item.title.includes(status.textContent)) result.auditErrors++;
+  }
+  counts[0].click();
+  if (expanded().length !== 1) result.auditErrors++;
+  buttons[2].click();
+  if (expanded().length || document.querySelector("#summary").textContent !== withHome)
+    result.auditErrors++;
+  buttons[0].click();
   const picture = "data:image/png;base64," + "AAAA".repeat(40000);
   const portraits = [
     {
@@ -561,7 +594,12 @@ function exercise() {
   )
     result.auditErrors++;
   document.querySelector('[data-tree-status="working"]').click();
-  // Device, kind and search filters all lift bottom-only matches to the top.
+  // Persistent machine and scope changes keep all bottom shelves docked.
+  render({ hosts, ...sessionSummary([
+    projects[0], { ...projects[1], bucket: "idle" },
+    { ...bots[6], bucket: "working" },
+    { ...projects[2], bucket: "idle", snoozedUntil: Date.now() + 3600000 },
+  ]) });
   for (const filter of ["device", "kind", "search"]) {
     if (filter === "device") {
       const machines = document.querySelector("#machines");
@@ -573,9 +611,15 @@ function exercise() {
       find.value = "native";
       find.dispatchEvent(new Event("input"));
     }
-    const shelf = document.querySelector(".inbox-dock.flat .shelf");
-    if (!shelf || box(shelf).top > 140 || document.querySelector("main .zero"))
-      result.dockErrors++;
+    const shelf = document.querySelector(".inbox-dock .shelf");
+    const zero = document.querySelector("main .zero");
+    const flat = document.querySelector(".inbox-dock.flat");
+    if (filter === "search") {
+      if (!shelf || box(shelf).top > 140 || zero || !flat) result.dockErrors++;
+    } else if (flat || !zero || !shelf || box(shelf).top - box(zero).bottom < 80 ||
+        Math.abs(innerHeight - box(document.querySelector(".settled")).bottom - 8) > 1 ||
+        !shelf.firstElementChild.textContent.endsWith(ui.running + " · 1") ||
+        document.querySelector(".settled .thread")) result.dockErrors++;
     env = find.value = "";
     scope = "all";
     render();
@@ -1009,7 +1053,14 @@ function exercise() {
   render({ ...snapshot, filters: { scope: "invalid", host: "gone" } });
   if (machines.value || scope !== "all") result.filterErrors++;
   verify(sample);
-  const quiet = projects.slice(0, 2).map((r) => ({ ...r, bucket: "idle" }));
+  const quiet = projects.slice(0, 2).map((r, i) => ({
+    ...r, bucket: "idle", workspaceId: "ws" + i,
+    project: i ? "B" : "A very long sample project ".repeat(5),
+    projectIcon: { color: "#14746f", symbol: i ? "unknown" : "layers" },
+  }));
+  quiet.push({ ...quiet[0], key: "duplicate" },
+    { ...quiet[1], workspaceId: "old", key: "prior", related: true },
+    { ...quiet[0], workspaceId: "inactive", key: "rest", resting: true });
   for (const withBots of [false, true]) {
     render({
       hosts: [{ ...hosts[0], names: withBots ? hosts[0].names : [] }],
@@ -1017,8 +1068,26 @@ function exercise() {
       ...sessionSummary(withBots ? [bots[0], ...quiet] : quiet),
     });
     checkGarden();
-    if (document.querySelectorAll(".lawn .pawn").length !== 2 ||
-        document.querySelector(".garden-empty")) result.filterErrors++;
+    const lawn = document.querySelectorAll(".lawn .figure");
+    if (lawn.length !== 2 || document.querySelector(".garden-empty") ||
+        !lawn[0]?.querySelector(".project-badge svg") ||
+        !lawn[1]?.querySelector(".project-badge b")) result.filterErrors++;
+    for (const [i, button] of lawn.entries()) {
+      const label = button.querySelector(".tag span");
+      const moving = () => label.getAnimations().length;
+      const expected = i || matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 1;
+      if (moving() || !button.title.includes(quiet[i].project) ||
+          getComputedStyle(label).textOverflow !== "ellipsis") result.auditErrors++;
+      for (const [enter, leave] of [["pointerover", "pointerout"], ["focusin", "focusout"]]) {
+        button.dispatchEvent(new Event(enter, { bubbles: true }));
+        if (moving() !== expected) result.auditErrors++;
+        button.dispatchEvent(new Event(leave, { bubbles: true }));
+        if (moving()) result.auditErrors++;
+      }
+    }
+    document.querySelector('[data-tree-status="idle"]').click();
+    if (document.querySelectorAll(".lawn .pawn").length !== 5) result.filterErrors++;
+    document.querySelector('[data-tree-status="idle"]').click();
   }
   render({ hosts: [{ env: "local", names: [], online: false }],
     rows: [], cliMissing: true, incomplete: true });

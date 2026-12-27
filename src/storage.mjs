@@ -34,7 +34,7 @@ function rowKey(key) {
       k.length === 4 &&
       validName(k[0]) &&
       validName(k[1]) &&
-      ["item", "chat"].includes(k[2]) &&
+      k[2] === "chat" &&
       (validName(k[3]) || Number.isSafeInteger(k[3]))
     )
       return k;
@@ -59,12 +59,9 @@ function normalize(entries, marks) {
       Array.isArray(value)
     )
       continue;
-    const validTurn = (turn) =>
-      fingerprint(turn) ||
-      (id[2] === "item" && typeof turn === "string" && /^item:[a-f0-9]{20}$/.test(turn));
     const out = {};
     if (marks) {
-      if (!validTurn(value.turn) || !fingerprint(value.reply)) continue;
+      if (!fingerprint(value.turn) || !fingerprint(value.reply)) continue;
       if (value.dismissed === true) {
         out.dismissed = true;
         out.bucket = "idle";
@@ -78,11 +75,11 @@ function normalize(entries, marks) {
       if (typeof value.failed === "boolean") out.failed = value.failed;
     } else {
       if (validTime(value.pinnedAt)) out.pinnedAt = value.pinnedAt;
-      if (validTurn(value.activeTurn)) out.activeTurn = value.activeTurn;
-      if (validTime(value.snoozedUntil) && validTurn(value.snoozedTurn)) {
+      if (fingerprint(value.activeTurn)) out.activeTurn = value.activeTurn;
+      if (validTime(value.snoozedUntil) && fingerprint(value.snoozedTurn)) {
         out.snoozedUntil = value.snoozedUntil;
         out.snoozedTurn = value.snoozedTurn;
-      } else if (validTurn(value.settledTurn)) {
+      } else if (fingerprint(value.settledTurn)) {
         out.settledTurn = value.settledTurn;
         if (value.dismissedHere === true) out.dismissedHere = true;
       }
