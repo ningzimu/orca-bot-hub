@@ -97,13 +97,13 @@ test("panel view and active 3 minute expiry", () => {
 });
 test("only root completion, never bootstrap, worker or child", () => {
   assert.equal(
-    notice(root, done, running, {}, 1000, false),
+    notice(root, done, running, { notifyOnDone: true }, 1000, false),
     "Bot · Done (node-a)",
   );
-  assert.equal(notice(root, done, running, {}, 1000, true), undefined);
+  assert.equal(notice(root, done, running, { notifyOnDone: true }, 1000, true), undefined);
   for (const child of [{ delegatedFrom: "Alice" }, { isBot: false }])
     assert.equal(
-      notice({ ...root, ...child }, done, running, {}, 1000, false),
+      notice({ ...root, ...child }, done, running, { notifyOnDone: true }, 1000, false),
       undefined,
     );
   assert.equal(
@@ -179,10 +179,10 @@ test("local/remote alerts, cooldown and exact retry address", () => {
     const r = { ...root, env: "local", state, interrupted: state === "done" };
     const s = transition(r);
     const status = state === "done" ? "Interrupted" : "Needs you";
-    assert.equal(notice(r, s, null, {}, 0, false), "Bot · " + status);
-    assert.equal(notice(r, s, { notified: 0 }, {}, 29999, false), undefined);
+    assert.equal(notice(r, s, null, { notifyOnNeedsYou: true }, 0, false), "Bot · " + status);
+    assert.equal(notice(r, s, { notified: 0 }, { notifyOnNeedsYou: true }, 29999, false), undefined);
     assert.equal(
-      notice(root, s, { notified: 0 }, {}, 30000, false),
+      notice(root, s, { notified: 0 }, { notifyOnNeedsYou: true }, 30000, false),
       "Bot · " + status + " (node-a)",
     );
   }
@@ -217,7 +217,7 @@ test("worker keeps remote cache, scopes actions and rejects stale or duplicate r
       },
     },
     storage: { get: async () => [], set: async (k, v) => writes.push(v) },
-    settings: { get: async () => ({language:"zh-CN"}), onDidChange: () => ({ dispose() {} }) },
+    settings: { get: async () => ({ language: "zh-CN", notifyOnNeedsYou: true }), onDidChange: () => ({ dispose() {} }) },
   };
   const worker = start(api, () => async (env, args) => {
     calls.push([env, ...args]);
@@ -372,7 +372,7 @@ test("notification titles use short localized states and only identify remote ho
         const r = { ...root, state, name: "Alpha", env, title: "Private" };
         const s = transition(r, running);
         const title = (name, hideNotificationDetails = false) =>
-          notice({ ...r, name }, s, running, { hideNotificationDetails }, 1000, false, lang);
+          notice({ ...r, name }, s, running, { notifyOnDone: true, notifyOnNeedsYou: true, hideNotificationDetails }, 1000, false, lang);
         const expected = statuses[i] + (env === "local" ? "" : suffix);
         assert.equal(title(r.name), "Alpha · " + expected);
         assert.equal(title(""), fallback + " · " + expected);
@@ -557,24 +557,26 @@ test("clearReviewAll and clearViewedAll persist only matching current turns", as
   assert.ok(marks.every(([, s]) => s.dismissed));
 });
 
-test("readLocalAvatar validates magic bytes, caches by mtime and ignores invalid files", async () => {
+test("local avatar loader validates magic bytes, caches by mtime and ignores invalid files", async () => {
   const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
-  const { readLocalAvatar } = await import("../src/collect.mjs");
+  const { createAvatarLoader } = await import("../src/collect.mjs");
   const dir = mkdtempSync(join(tmpdir(), "bot-hub-avatar-"));
   try {
-    const cache = new Map();
-    assert.equal(readLocalAvatar(dir, cache), null);
+    const load = createAvatarLoader(new AbortController().signal, undefined, { Image: null });
+    const ps = { worktrees: [{ bot: "Atlas", botHome: true, path: dir }] };
+    const read = async () => (await load("local", ps, "local", "", {})).avatars.Atlas?.url ?? null;
+    assert.equal(await read(), null);
     writeFileSync(join(dir, "avatar.png"), "not-a-png");
-    assert.equal(readLocalAvatar(dir, cache), null);
+    assert.equal(await read(), null);
     const pngBytes = Buffer.from([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0,
     ]);
     writeFileSync(join(dir, "avatar.png"), pngBytes);
-    const first = readLocalAvatar(dir, cache);
+    const first = await read();
     assert.equal(first, "data:image/png;base64," + pngBytes.toString("base64"));
-    assert.equal(readLocalAvatar(dir, cache), first);
+    assert.equal(await read(), first);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

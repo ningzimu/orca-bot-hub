@@ -19,14 +19,16 @@ src/collect.mjs ──▶ src/model.mjs ──▶ src/worker.mjs ◀──▶ pa
  (CLI & avatars)     (state model)     (host bridge)        (3-view UI)
 ```
 
-- `src/collect.mjs` — Cross-platform Orca CLI discovery, per-host polling, bounded concurrency, `nextCursor` pagination, local & opt-in SSH avatar fetching.
+- `src/collect.mjs` — Cross-platform Orca CLI discovery, per-host polling, bounded concurrency, `nextCursor` pagination, avatar loading via `src/avatars.mjs`.
+- `src/avatars.mjs` — Local and opt-in SSH portrait selection, bounded thumbnail queue, in-memory caches and per-sheet RPC replies.
+- `src/mascots.mjs` — Read-only static lookup of Orca WebP assets and numeric sprite coordinates. Never execute renderer chunks or distribute host artwork.
 - `src/model.mjs` — Row assembly across bots, open items, worktrees, and workers; status/bucket state machine; triage wake-up; `closeBlocked`/`cleanupBlocked`; notification gating.
 - `src/worker.mjs` — Worker lifecycle, fail-closed settings gating, host event subscriptions, chunked RPC snapshot delivery, `filters.v1` & `inbox.v2` persistence, action handlers (`open`, `retry`, `close`, triage, `filters.set`).
 - `src/storage.mjs` — `inbox.v2` persistence (deflate compression, quota error code `STORAGE_QUOTA_EXCEEDED`, 7-day orphan pruning) and `filters.v1` normalization.
 - `src/close.mjs` — `1.4.321+` version check on both local and target hosts, fresh roster & `lastActivityAt` verification, batched `bot chats close` (≤ 100/batch), refusal reason mapping.
 - `src/i18n.mjs` — Paired `en` and `zh-CN` string catalog and locale resolution.
 - `panel/index.html` — Self-contained HTML/CSS/JS panel for the three views (`1. Inbox` default, `2. Sessions`, `3. Courtyard`), keyed DOM reconciliation, and keyboard/IME handling.
-- `tests/*.test.mjs` — Offline unit & regression suites (`audit`, `close`, `collect`, `hub`, `i18n`, `panel`, `portability`).
+- `tests/*.test.mjs` — Offline unit & regression suites (`audit`, `avatars`, `close`, `collect`, `hub`, `i18n`, `panel`, `portability`).
 - `tests/layout.mjs` — Headless Chrome layout matrix covering 2 locales (`en`, `zh-CN`) × 2 themes (`light`, `dark`) × 10 widths (`280–960 px`, 40 cases).
 - `tests/fixtures/demo.mjs` & `scripts/demo.mjs` — Pure synthetic data & isolated Chromium/cwebp pipeline generating 7 EN WebPs (`docs/`) and 7 zh-CN WebPs (`docs/zh-CN/`).
 - `scripts/smoke-local.mjs` — Manual local diagnostic (anonymous local counts by default; `--remote` polls paired hosts; `--names` prints host/bot names). Never run in CI.
@@ -58,7 +60,7 @@ Do not regress any of the following behaviors when modifying code:
 - Hide Mark done for `working` and `needs_you` in both quick actions and context menus. Also hide Snooze and close open presets for `needs_you`. Enforce these gates against the live row before any Worker write, including the legacy `done` alias. Remove incompatible persisted marks even on the same turn and bucket. Pin remains available in every state.
 - Snoozed work stays `working` in the status bar, header, Sessions, Courtyard, and close guards. Inbox puts it in Snoozed with a countdown. The Working shelf counts only non-snoozed workers, including separately indicated pins. Selecting the Working tile reveals pins and expands both matching shelves. Quiet replies, reads and errors count as idle until restored.
 - A normal completion stays snoozed until the deadline and consumes no notification cooldown. New `Needs you` or `Interrupted` wakes early and follows the usual 30 s per-item cooldown.
-- Desktop notifications use `name · short status` with a localized machine suffix only for remote hosts. Use the session title (up to 48 graphemes) or the short Item/Home chat fallback. With `hideNotificationDetails`, show only the short status and generic session count.
+- Desktop notifications default to off for both event types. Explicitly enabled notifications use `name · short status` with a localized machine suffix only for remote hosts. Use the session title (up to 48 graphemes) or the short Item/Home chat fallback. With `hideNotificationDetails`, show only the short status and generic session count.
 - Anti-misclick & auto-archival: 500 ms shift guard on background moves in Inbox (skipped for 500 ms after user click/input). Courtyard `Read` auto-archives 45 s after leaving workspace or 180 s from marked-Read time.
 - Focus & `/clear`: verify root `chatId` + bot name on `bot chats open` receipts so `/clear` successor `sessionId`s succeed; fallback to `sessionId` only when legacy receipt omits `chatId`. Remote bot/item chats with `workspaceId` fall back to opening the mirrored workspace after 1.2 s with bottom preview bar.
 - No dead detail drawer: do not re-introduce unreachable detail drawers or hidden `agent read` RPCs. All keyboard handlers must ignore events during IME composition.

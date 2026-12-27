@@ -6,7 +6,7 @@
   "author": {
     "name": "ningzimu"
   },
-  "version": "0.1.4",
+  "version": "0.1.5",
   "execution": "trusted-worker",
   "pluginApi": 1,
   "engines": {
@@ -61,13 +61,13 @@
         "key": "notifyOnNeedsYou",
         "title": "Notify on interruptions and requests for input",
         "type": "boolean",
-        "default": true
+        "default": false
       },
       {
         "key": "notifyOnDone",
         "title": "Notify when a top-level bot finishes",
         "type": "boolean",
-        "default": true
+        "default": false
       },
       {
         "key": "includeRemoteEnvironments",

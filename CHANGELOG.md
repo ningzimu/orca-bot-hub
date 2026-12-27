@@ -4,6 +4,18 @@ All notable changes to **Bot Hub for Orca** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-12-28
+
+### Added
+- Inbox, Sessions and Courtyard show emoji and Orca mascots with their colors and outfits. Bot Hub reads the artwork from the installed copy of Orca.
+
+### Fixed
+- Large uploaded portraits now use fast, cached thumbnails on supported Orca runtimes across Windows, Linux and macOS. A cleared avatar no longer shows an old upload.
+
+### Changed
+- Both desktop alerts are off by default. Previously saved choices still apply.
+- The Simplified Chinese Courtyard now labels the Read area “忘忧亭 · 已看”.
+
 ## [0.1.4] - 2026-12-27
 
 ### Fixed

@@ -56,7 +56,7 @@ test("inbox, tree and courtyard with scoped search render untrusted names as tex
   assert.doesNotMatch(document.querySelector("main").innerHTML, /<Bot>/);
   runInNewContext("mode=0;render()", ctx);
   const html = () => document.querySelector("main").innerHTML;
-  for (const sign of ["静思亭 · 待处理", "茶吧檐廊 · 已看", "中庭广场 · 工作中", "青青草坪 · 就绪"])
+  for (const sign of ["静思亭 · 待处理", "忘忧亭 · 已看", "中庭广场 · 工作中", "青青草坪 · 就绪"])
     assert.ok(html().includes(sign));
   for (const name of ["Atlas", "星河", "🤖"]) {
     ctx.person = { name, isBot: true };
@@ -116,11 +116,11 @@ test("inbox, tree and courtyard with scoped search render untrusted names as tex
   // The avatar setting applies to every view.
   ctx.xy = { env: "local", name: "Atlas", isBot: true };
   model.preferCustomAvatar = false;
-  assert.equal(runInNewContext("portraitInfo(xy).framed", ctx), false);
+  assert.doesNotMatch(runInNewContext("portrait(xy, true)", ctx), /standee-frame/);
   assert.match(runInNewContext("mode=TREE;portrait(xy)", ctx), /bot.svg/);
   model.preferCustomAvatar = true;
   runInNewContext("mode=0;render()", ctx);
-  assert.equal(runInNewContext("portraitInfo(xy).framed", ctx), true);
+  assert.match(runInNewContext("portrait(xy, true)", ctx), /standee-frame/);
   assert.equal(runInNewContext("label('node-b')", ctx), "node-b");
   // Status filtering and project visibility in the live tree.
   model.rows.push({
@@ -213,6 +213,21 @@ function inboxContext() {
   run("mode=3;render(model)");
   return { run, calls, html: () => document.querySelector("main").innerHTML };
 }
+test("all views escape emoji text and refuse arbitrary CSS colors and external portrait URLs", () => {
+  const { run, html } = inboxContext();
+  run(`
+    model.hosts[0].avatars = {
+      N0: { color: "#112233", emoji: "<img onerror=bad>" },
+      N2: { color: "red;background:url(bad)", url: "https://invalid.example/image" },
+    };
+  `);
+  for (const view of ["INBOX", "TREE", "COURTYARD"]) {
+    run("mode=" + view + ";render(model)");
+    assert.match(html(), /&lt;img onerror=bad&gt;/);
+    assert.doesNotMatch(html(), /<img onerror|background:url\(bad\)|invalid\.example/);
+  }
+});
+
 test("tree groups 6+4 dynamic portraits, main/folder chats, branches, counts and click targets", async () => {
   const { run, calls, html } = inboxContext();
   run(`
@@ -906,7 +921,7 @@ test("courtyard maps all six statuses, prioritizes distinct Bots and keeps batch
   assert.match(html(), /静思亭 · 待处理<b>5<\/b>/);
   assert.match(html(), /class="pawn needs_you\b/);
   assert.match(html(), /class="pawn interrupted"/);
-  assert.match(html(), /茶吧檐廊 · 已看<b>1<\/b>/);
+  assert.match(html(), /忘忧亭 · 已看<b>1<\/b>/);
   assert.match(html(), /中庭广场 · 工作中<b>1<\/b>/);
   assert.match(html(), /青青草坪 · 就绪<b>1<\/b>/);
 });

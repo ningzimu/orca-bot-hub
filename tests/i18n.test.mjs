@@ -263,6 +263,7 @@ test("worker remembers host locale, switches settings, keeps status short and hi
     settings: {
       get: async () => ({
         language: setting,
+        notifyOnNeedsYou: true,
         hideNotificationDetails: true,
         includeRemoteEnvironments: false,
       }),

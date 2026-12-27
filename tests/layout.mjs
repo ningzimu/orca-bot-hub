@@ -124,6 +124,7 @@ function exercise() {
     replaced: 0,
     tabShift: 0,
     avatarShift: 0,
+    avatarErrors: 0,
     dockErrors: 0,
     missing: 0,
     overlaps: 0,
@@ -776,7 +777,7 @@ function exercise() {
       );
       if (total && !pawns.length) result.missing++;
       for (const pawn of pawns) {
-        for (const selector of ["img", ".tag"])
+        for (const selector of [".figure > :first-child", ".tag"])
           record(pawn.querySelector(selector), bounds);
         const label = pawn.querySelector(".tag span");
         const tag = box(label.parentElement);
@@ -793,6 +794,61 @@ function exercise() {
     }
   };
   buttons[2].click();
+  // Synthetic sheets with different crop positions exercise the real panel
+  // at both sides of the physical-pixel threshold. No app assets are used.
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 64;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#c39167";
+  ctx.fillRect(0, 0, 64, 64);
+  const bitmap = canvas.toDataURL();
+  const dressed = bots.slice(0, 2).map((bot, i) => ({
+    ...bot, bucket: i ? "viewed" : "review",
+  }));
+  const tiles = [{
+    ...hosts[0],
+    avatarHashes: { "Bot A": "face", "Bot B": "emoji" },
+  }];
+  cachePortrait("face", {
+    color: "#101010", url: bitmap, rim: bitmap,
+    small: { image: "small", sheet: [64, 64], faceRect: [0, 0, 32, 32],
+      at: [32, 16, 64, 48], rect: [16, 32, 16, 16] },
+    large: { image: "large", sheet: [64, 64], faceRect: [0, 0, 32, 32],
+      at: [32, 16, 64, 48], rect: [32, 32, 32, 24] },
+  });
+  cachePortrait("emoji", { color: "#111111", dark: true, emoji: "🌱" });
+  for (const key of ["small", "large"]) sheetCache.set(key, asBlob(bitmap));
+  render({ hosts: tiles, ...sessionSummary(dressed) });
+  for (const tab of [0, 1, 2]) {
+    buttons[tab].click();
+    if (tab === 2) checkGarden();
+    const tile = document.querySelector(".portrait:has(.base)");
+    const glyph = document.querySelector(".portrait.edge .glyph");
+    if (!tile || !glyph || glyph.textContent !== "🌱") throw Error("avatar missing on tab " + tab);
+    const [x, y, w, h] = rect(tile);
+    if (w <= 0 || w !== h || !tile.querySelector(".rim-layer") ||
+        getComputedStyle(tile).overflow !== "hidden" ||
+        getComputedStyle(tile.querySelector(".base")).visibility !== "hidden" ||
+        delta(rect(tile.querySelector(".face")), [x, y, w, h]) > 0.05 ||
+        box(glyph).height > box(glyph.parentElement).height + 1 ||
+        document.documentElement.scrollWidth > document.documentElement.clientWidth)
+      result.avatarErrors++;
+    for (const pixels of [96, 97]) {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: pixels / w });
+      paintOutfits();
+      const outfit = tile.querySelector(".outfit");
+      const image = outfit.querySelector("img");
+      const expected = pixels > 96 ? "large" : "small";
+      if (image.src !== sheetCache.get(expected) ||
+          getComputedStyle(outfit).overflow !== "hidden" ||
+          delta(rect(outfit), [x + w / 4, y + h / 8, w / 2, h * 3 / 8]) > 0.05 ||
+          Math.abs(box(image).width - w * (pixels > 96 ? 1 : 2)) > 0.1)
+        result.avatarErrors++;
+    }
+    delete window.devicePixelRatio;
+  }
+  render({ hosts, ...sessionSummary(dressed) });
+  if (sheetCache.size || avatarCache.size) result.avatarErrors++;
   const roster = bots.map((r, i) => ({
     ...r,
     name: [

@@ -383,7 +383,7 @@
         padding: 0;
         max-width: calc(100% - 2px);
       }
-      .figure img {
+      .figure > :first-child {
         flex: none;
         width: var(--size);
         height: var(--size);
@@ -431,7 +431,7 @@
         border-radius: 5px;
         line-height: 1.35;
       }
-      .pavilion .figure img { outline: 1px solid var(--tone); border-radius: 30%; }
+      .pavilion .figure > :first-child { outline: 1px solid var(--tone); border-radius: 30%; }
       .tick {
         position: absolute;
         top: 0;
@@ -459,7 +459,7 @@
         .pawn:has(.tick) .figure {
           --size: min(100cqh - var(--label) - 5px, 100cqw - 18px);
         }
-        .pawn:has(.tick) img { margin-right: 14px; }
+        .pawn:has(.tick) .figure > :first-child { margin-right: 14px; }
         .pawn .tick { width: 13px; height: 13px; }
         .pawn .tag { font-size: clamp(9px, 20cqw, 11px); padding-inline: 1px; }
         .pawn.long .tag {
@@ -481,7 +481,7 @@
       }
       .tick::before { content: ""; position: absolute; inset: -5px; }
       .pawn:only-child .tick { position: relative; inset: auto; flex: none; margin-left: 1px; }
-      .pawn:only-child:has(.tick) img { margin: 0; }
+      .pawn:only-child:has(.tick) .figure > :first-child { margin: 0; }
       @container (max-width: 100px) {
         :is(.pavilion, .terrace) .pawn:only-child .tag {
           padding-inline: 1px;
@@ -752,6 +752,30 @@
         object-fit: cover;
         flex: none;
       }
+      .portrait {
+        position: relative;
+        overflow: hidden;
+        container-type: size;
+        display: grid;
+        place-items: center;
+        forced-color-adjust: none;
+        pointer-events: none;
+      }
+      .figure .portrait { border-radius: 30%; }
+      .portrait .glyph {
+        font: 72cqw/1 "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+        white-space: nowrap;
+      }
+      .portrait.edge { box-shadow: inset 0 0 0 1px #ffffff70; }
+      .portrait .bitmap, .portrait .sprite {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+      .portrait .sprite img { position: absolute; max-width: none; top: 0; left: 0; }
+      .portrait:has(.face) .base { visibility: hidden; }
       .t-proj {
         font-size: 12px;
         line-height: 1;
@@ -1203,10 +1227,25 @@
           return URL.createObjectURL(new Blob([bytes], { type: mime }));
         } catch { return ""; }
       }
+      const sheetCache = new Map(), looks = [];
+      function revokeAvatar(url) {
+        if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
+      }
       function retainAvatars(keep) {
-        for (const [hash, url] of avatarCache) if (!keep.has(hash)) {
-          if (url.startsWith("blob:")) URL.revokeObjectURL(url);
-          avatarCache.delete(hash);
+        const sheets = new Set();
+        for (const [hash, info] of avatarCache) {
+          if (keep.has(hash)) {
+            sheets.add(info.small?.image);
+            sheets.add(info.large?.image);
+          } else {
+            revokeAvatar(info.url);
+            revokeAvatar(info.rim);
+            avatarCache.delete(hash);
+          }
+        }
+        for (const [id, url] of sheetCache) if (!sheets.has(id)) {
+          revokeAvatar(url);
+          sheetCache.delete(id);
         }
       }
       function updateHosts() {
@@ -1225,6 +1264,11 @@
       });
       document.addEventListener?.("error", ({target}) => {
         if (target.tagName !== "IMG") return;
+        if (target.closest(".sprite")) {
+          target.closest("[data-look]").replaceChildren();
+          return;
+        }
+        if (target.classList.contains("rim-layer")) return target.remove();
         target.classList.remove("standee-frame");
         const fallback = target.dataset.fallback || "./assets/bot.svg";
         if (target.getAttribute("src") !== fallback) target.src = fallback;
@@ -1235,56 +1279,95 @@
           target.replaceWith(icon);
         }
       }, true);
+      function cachePortrait(hash, raw) {
+        const value = typeof raw === "string" ? { url: raw } : raw;
+        const url = asBlob(validAvatarUrl(value?.url));
+        const color = typeof value?.color === "string" && /^#[a-f0-9]{6}$/i.test(value.color) ? value.color : "";
+        if (!url && !color) return;
+        const info = { ...value, color, url, hash, rim: asBlob(validAvatarUrl(value.rim)) };
+        avatarCache.set(hash, info);
+        return info;
+      }
+      function fetchPortrait(r, hash, sheet) {
+        const key = sheet || hash;
+        if (avatarLoading.has(key)) return;
+        avatarLoading.add(key);
+        const envId = device(r), name = r.name;
+        request("avatar", { envId, name, hash, ...(sheet && { sheet }) })
+          .then(res => {
+            if (hostById.get(envId)?.avatarHashes?.[name] !== hash) return;
+            if (sheet) {
+              const src = asBlob(validAvatarUrl(res?.url));
+              if (!src) return;
+              sheetCache.set(sheet, src);
+            } else if (!cachePortrait(hash, res)) return;
+            render();
+          })
+          .catch(() => {})
+          .finally(() => avatarLoading.delete(key));
+      }
       function avatarOf(r) {
-        const envId = device(r), host = hostById.get(envId);
+        const host = hostById.get(device(r));
         const direct = host?.avatars?.[r.name];
         const hash = host?.avatarHashes?.[r.name] || direct;
-        if (!hash) return "";
+        if (!hash) return;
         if (avatarCache.has(hash)) return avatarCache.get(hash);
-        if (direct) {
-          const url = asBlob(validAvatarUrl(direct));
-          avatarCache.set(hash, url);
-          return url;
-        }
-        if (!avatarLoading.has(hash)) {
-          avatarLoading.add(hash);
-          request("avatar", { envId, name: r.name })
-            .then(res => {
-              if (hostById.get(envId)?.avatarHashes?.[r.name] !== hash) return;
-              const url = asBlob(validAvatarUrl(res?.url));
-              if (url) {
-                avatarCache.set(hash, url);
-                render();
-              }
-            })
-            .catch(() => {})
-            .finally(() => avatarLoading.delete(hash));
-        }
-        return "";
+        if (direct) return cachePortrait(hash, direct);
+        fetchPortrait(r, hash);
       }
-      function portraitInfo(r) {
+      function sprite(src, sheet, rect, at) {
+        const [w, h] = sheet, [x, y, width, height] = rect;
+        const position = at
+          ? `left:${at[0]/128*100}%;top:${at[1]/128*100}%;width:${at[2]/128*100}%;height:${at[3]/128*100}%`
+          : "";
+        const crop = `width:${w/width*100}%;height:${h/height*100}%;transform:translate(${-x/w*100}%,${-y/h*100}%)`;
+        return `<span class="sprite ${at ? "outfit" : "face"}" style="${position}"><img alt="" src="${esc(src)}" style="${crop}"></span>`;
+      }
+      function paintOutfits() {
+        if (!looks.length) return;
+        // Measure the final CSS tile, including courtyard container queries.
+        // Share one request and blob per sheet across all visible bots.
+        const slots = [...document.querySelectorAll("[data-look]")];
+        const sizes = slots.map(el => el.getBoundingClientRect().width * (window.devicePixelRatio || 1));
+        slots.forEach((slot, i) => {
+          const { r, info } = looks[slot.dataset.look];
+          let layer = sizes[i] > 96 && info.large || info.small;
+          if (!sheetCache.has(layer.image)) {
+            fetchPortrait(r, info.hash, layer.image);
+            layer = info.small;
+          }
+          const src = sheetCache.get(layer.image);
+          const html = src ? (layer.faceRect ? sprite(src, layer.sheet, layer.faceRect) : "") +
+            sprite(src, layer.sheet, layer.rect, layer.at) : "";
+          if (!slot.firstChild) markup.delete(slot);
+          patch(slot, html);
+        });
+      }
+      function portrait(r, garden = false) {
         const bot = r.isBot || r.item;
-        const custom = bot && data.preferCustomAvatar !== false && avatarOf(r);
-        return {
-          src: custom || (bot ? "./assets/bot.svg" : "./assets/terminal.svg"),
-          framed: !!custom,
-        };
-      }
-      function portrait(r) {
-        return portraitInfo(r).src;
+        const info = bot && data.preferCustomAvatar !== false && avatarOf(r);
+        const fallback = bot ? "./assets/bot.svg" : "./assets/terminal.svg";
+        const css = garden ? (info ? "standee-frame" : "") : "t-ava";
+        if (!info?.color)
+          return `<img class="${css}" alt="" data-fallback="${fallback}" src="${esc(info?.url || fallback)}">`;
+        const rim = info.rim ? `<img class="bitmap rim-layer" alt="" src="${esc(info.rim)}">` : "";
+        const face = info.emoji ? `<span class="glyph">${esc(info.emoji)}</span>`
+          : `<img class="bitmap base" alt="" src="${esc(info.url || fallback)}">`;
+        const outfit = info.small
+          ? `<span class="bitmap" data-look="${looks.push({ r, info }) - 1}"></span>` : "";
+        return `<span aria-hidden="true" class="portrait ${garden ? "" : "t-ava"}${info.dark && !rim ? " edge" : ""}" style="background-color:${info.color}">${rim}${face}${outfit}</span>`;
       }
       const chatLabel = (r) => r.shortId ? r.shortId + " · " + r.title : r.title;
       const titleOf = (r) => (r.home ? ui.home : chatLabel(r));
       function pawn(r) {
         const index = indexOfRow.get(r);
-        const p = portraitInfo(r);
         const name = !r.isBot && !r.item && r.related ? ui.worker : r.name || r.title || ui.session;
         const title = esc([label(r.env), r.name, titleOf(r), names[r.bucket],
           r.ownershipUnknown && ui.ownershipUnknown,
           r.offline ? ui.cached : ""].filter(Boolean).join(" · "));
         return `<div class="pawn ${r.bucket}${name.length > 6 ? " long" : ""}" data-pawn="${index}" data-key="${esc(r.key)}">
 <button class="figure" data-index="${index}" title="${title}" aria-label="${title}">
-<img alt="" class="${p.framed ? "standee-frame" : ""}" data-fallback="${r.isBot || r.item ? "./assets/bot.svg" : "./assets/terminal.svg"}" src="${p.src}">
+${portrait(r, true)}
 <span class="tag">${r.offline ? `<i title="${ui.cached}"></i>` : ""}<span>${esc(name)}</span></span>
 ${r.bucket === "working" ? "<small>" + esc(titleOf(r)) + "</small>" : ""}</button>
 ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${ui.clear}" title="${ui.clear}" data-action="clear" data-index="` + index + '">✓</button>' : ""}</div>`;
@@ -1386,7 +1469,8 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
             if (name !== "aria-current" && !next.hasAttribute(name)) current.removeAttribute(name);
           for (const { name, value } of next.attributes)
             if (current.getAttribute(name) !== value) current.setAttribute(name, value);
-          reconcileChildren(current, next);
+          // The measured outfit slot is patched separately after layout.
+          if (!next.hasAttribute("data-look")) reconcileChildren(current, next);
         }
         while (cursor) {
           const stale = cursor;
@@ -1536,7 +1620,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           const home = list.find(r => r.home);
           const children = list.filter(r => r !== home);
           const { open, attrs } = disclosure([device(h), "bot", name], false);
-          const avatar = `<img class="t-ava" alt="" src="${esc(portrait(home || list[0]))}">`;
+          const avatar = portrait(home || list[0]);
           const button = children.length
             ? `<button class="disclose" ${attrs} aria-label="${esc(format(ui.toggle,{name}))}">${chevron}</button>`
             : '<span class="disclose" aria-hidden="true"></span>';
@@ -1656,7 +1740,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
             .filter((v, idx, a) => v && a.indexOf(v) === idx)
             .join(" · ");
           const iconHtml = bot
-            ? `<img class="t-ava" src="${esc(portrait(r))}" alt="">`
+            ? portrait(r)
             : `<span class="t-proj" aria-hidden="true">📁</span>`;
           const metaParts = [
             bot ? r.name : r.project || r.name,
@@ -2069,7 +2153,9 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
               (window.innerWidth > 470 ? 24 : 20),
           );
         }
+        looks.length = 0;
         paint((data.warning ? "<small>" + esc(data.warning) + "</small>" : "") + content());
+        paintOutfits();
         if (highlighted) highlight(highlighted);
         if (before) guard(before, offsets(), Date.now());
       }

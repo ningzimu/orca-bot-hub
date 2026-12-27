@@ -176,16 +176,16 @@ Adjust these anytime under **Orca Settings → Plugins → Bot Hub for Orca**:
 | --- | --- | --- |
 | **Language** (`language`) | `Follow Orca` (`auto`) | Switch between following Orca's language, English, or Simplified Chinese |
 | **Hide names and session details in notifications** (`hideNotificationDetails`) | `Off` | Show only the short status (`Needs you`, `Interrupted`, or `Done`) and a generic session count without machine names, bot names, or chat titles |
-| **Notify on interruptions and requests for input** (`notifyOnNeedsYou`) | `On` | Send a desktop alert when a session needs your decision or hits an error |
-| **Notify when a top-level bot finishes** (`notifyOnDone`) | `On` | Send a desktop alert when a top-level bot finishes working (muted while snoozed) |
+| **Notify on interruptions and requests for input** (`notifyOnNeedsYou`) | `Off` | Send a desktop alert when a session needs your decision or hits an error |
+| **Notify when a top-level bot finishes** (`notifyOnDone`) | `Off` | Send a desktop alert when a top-level bot finishes working (muted while snoozed) |
 | **Include paired machines** (`includeRemoteEnvironments`) | `On` | Aggregate bots and projects from your paired Orca machines |
 | **Paired machine names** (`remoteEnvironmentsFilter`) | *(blank = all)* | Comma-separated machine names (case-sensitive) if you only want to show specific paired hosts |
-| **Show custom bot avatars** (`preferCustomAvatar`) | `On` | Display your bots' custom avatars instead of built-in geometric icons |
+| **Show custom bot avatars** (`preferCustomAvatar`) | `On` | Show uploaded images, emoji and Orca mascots with their colors and outfits in all three views |
 | **Fetch avatars over SSH** (`fetchRemoteAvatars`) | `Off` | Opt-in: load custom avatars for paired machines over passwordless SSH (uses each machine's name as the SSH host alias) |
 | **Refresh interval** (`pollIntervalSeconds`) | `5` seconds (`3`–`60`) | How often Bot Hub refreshes in the background |
 | **Orca CLI executable** (`orcaCliPath`) | *(auto-detect)* | Optional absolute path if Orca CLI is installed in a custom location |
 
-*Desktop notifications stay scannable: local alerts use `Name · Status` (for example, `Atlas · Done`), paired machines append the machine name in parentheses (for example, `Atlas · Needs you (Studio)`), and the body shows the session title or a concise `Home chat` / `Item` label.*
+*Desktop alerts are off by default. Your saved choices carry over when you update. Local alerts use `Name · Status` (for example, `Atlas · Done`), paired machines append the machine name in parentheses (for example, `Atlas · Needs you (Studio)`), and the body shows the session title or a concise `Home chat` / `Item` label.*
 
 ---
 
@@ -204,8 +204,10 @@ For the full capability list, local storage lifecycle, network boundaries, and v
 
 - **Why don't I see a machine dropdown?**
   It hides automatically when only your local machine is connected. Once you pair another machine in Orca, it appears automatically.
+- **Where do avatars come from?**
+  Bot Hub reads uploaded pictures and emoji from each bot and uses the artwork in your local Orca installation for mascots. If an image is unavailable, you’ll see the default icon. If an outfit is unavailable, you’ll see the plain mascot.
 - **Why do remote bots show geometric icons instead of custom avatars?**
-  **Fetch avatars over SSH** is off by default for privacy. Turn it on in plugin settings and make sure `ssh <machine-name>` works without an interactive password prompt.
+  **Fetch avatars over SSH** is off by default for privacy. Turn it on in plugin settings and make sure the paired machine has Python 3 and accepts `ssh <machine-name>` without a prompt.
 - **Why does "Close side chat" ask me to upgrade?**
   Closing side chats requires **Orca `1.4.321+`** on both your local machine and the target paired machine. All other features continue working on older versions.
 - **Clicking a paired bot's side chat opened the workspace instead of the exact tab—why?**

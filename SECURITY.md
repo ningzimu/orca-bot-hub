@@ -6,16 +6,30 @@
 | --- | --- |
 | `0.1.x` | Yes |
 
+## Notification and avatar defaults
+
+| Setting | Default | Scope |
+| --- | --- | --- |
+| `notifyOnNeedsYou` | Off | Requests for input and interruptions |
+| `notifyOnDone` | Off | Top-level bot completions |
+| `hideNotificationDetails` | Off | Hides names and titles in enabled notifications |
+| `preferCustomAvatar` | On | Uploaded images, emoji and local Orca mascot artwork |
+| `fetchRemoteAvatars` | Off | Additional opt-in required for paired machine portraits |
+
+Only explicit `true` values enable desktop alerts. Upgrading leaves saved choices intact.
+
 ## Security Model & Trust Boundaries
 
-Bot Hub for Orca executes as an Orca `trusted-worker` (a local Node.js process under the current OS user) and declares six manifest capabilities (`storage:own`, `settings:own`, `notifications:show`, `workspace:read`, `workspace:write`, `agent:read`).
+Bot Hub for Orca executes as an Orca `trusted-worker` (a local process under the current OS user) and declares six manifest capabilities (`storage:own`, `settings:own`, `notifications:show`, `workspace:read`, `workspace:write`, `agent:read`).
 
 Key design invariants and boundaries:
 
 - **Fail-closed settings gating**: Before initial settings are confirmed, or when the latest `settings.get()` read fails or returns invalid setting types (such as non-boolean privacy/notification flags, non-string paths/filters, or a non-finite poll interval), Bot Hub pauses polling, avatar fetches, and notifications, displays a warning, and retries until valid settings load, then rebuilds a silent baseline. Stale out-of-order responses from earlier reads are safely discarded.
 - **No plugin telemetry or external author servers**: Bot Hub itself never sends data to author-hosted endpoints or third-party analytics services. Normal network traffic is limited to Orca's own paired-machine CLI channel, optional user-enabled SSH avatar fetches, and downstream host/model-provider requests when the user explicitly clicks **Resume**.
 - **Read-only background polling & local CLI roster scope**: Background polling invokes read-only Orca CLI subcommands (`environment list`, `worktree ps`, `agent list`, `bot list`, `bot chats`, `bot item list`, and local `orchestration worker-list`). Setting `includeRemoteEnvironments: false` stops the plugin's own remote environment discovery (`environment list`) and all per-host `--environment=<id>` polling; keeping remote environments enabled while narrowing `remoteEnvironmentsFilter` still queries `environment list` to discover paired hosts and then restricts subsequent per-host polling to matching machines. In both cases, Orca's local `orca bot list` CLI (e.g. `v1.4.321`) still queries paired machines' bot rosters in parallel by default; Bot Hub discards excluded remote rows on receipt.
-- **Opt-in SSH avatar fetching & temp thumbnails**: `fetchRemoteAvatars` is `false` by default. When explicitly enabled, it uses `ssh -o BatchMode=yes -o ConnectTimeout=2 -o StrictHostKeyChecking=yes` with an unambiguous paired machine name (capped at 2 concurrent SSH requests per host, never prompting interactively or accepting unknown host keys). When `preferCustomAvatar` is enabled and an avatar exceeds 120 KB, macOS `sips` (locally, or remotely over SSH) may briefly create a temporary JPEG in the OS temp directory and removes it immediately after reading.
+- **Local portraits** use avatar fields from the bot home’s `bot.json` and, for uploads, `avatar.png`. Homes without `bot.json` can use legacy PNG, JPEG or WebP images. The worker checks file signatures and limits uploads to 2 MiB. When available, `Bun.Image` limits decoding to 4 million pixels and creates in-memory WebP thumbnails up to 128 × 128 at quality 82, two at a time. Without it, images up to 512 KiB may pass through. On macOS, the fallback uses `sips` above 120 KB and removes its temporary input and JPEG immediately after reading. Oversized or unreadable portraits fall back to the plugin icon.
+- **Mascots** use the local Orca installation, including for paired bots. The worker reads static filename mappings, inline WebP data and numeric JSON sprite coordinates from renderer assets. It never executes renderer code, downloads art or loads SVG markup from those files. No Orca artwork ships in the repository. The worker shares sheets by content hash and the panel requests the size it needs. Portraits and sheets are cached in memory only.
+- **Opt-in SSH** requires both avatar switches. Bot Hub uses `ssh -o BatchMode=yes -o ConnectTimeout=2 -o StrictHostKeyChecking=yes` with an unambiguous paired machine alias. A Python 3 reader returns only the avatar selection, color, outfit and applicable image bytes. The worker limits SSH to two concurrent reads per host, caches results for five minutes and cancels reads when settings change or a host is removed.
 - **Automatic local writes vs. user-triggered session/clipboard writes**:
   - Automatic plugin updates are limited to Orca status bar updates, desktop notifications (per user settings), and three local `storage:own` keys: `inbox.v2` (triage/read state with viewed timestamps and dismissed flags keyed by `[envId, botOrProjectName, kind, sessionOrItemId]`, falling back to the row ID when no display name is present, without storing full chat transcripts; orphans pruned after 7 days missing in full online polls), `locale` (detected UI locale), and `filters.v1` (scope and machine selection only, never search text or status filters).
   - Latest prompts, replies and item summaries are held in memory while running. Item previews use the item's question, linked dispatch, wait note, description or completion criteria. Chat IDs and titles remain available for navigation. Dismissing an item never writes to Orca's item tracker.

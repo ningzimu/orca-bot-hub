@@ -7,6 +7,7 @@ import {
   retryArgs,
   validateEnvironments,
 } from "./collect.mjs";
+import { avatarReply } from "./avatars.mjs";
 import { closeChats } from "./close.mjs";
 import {
   canSettle,
@@ -881,15 +882,17 @@ export function start(orca, run = cli) {
       throw Error(translate("snapshotChanged"));
     return chunk;
   });
-  handle("avatar", ({ envId, name } = {}) => {
+  handle("avatar", ({ envId, name, hash, sheet } = {}) => {
     if (
       !configured ||
       settings.preferCustomAvatar === false ||
       (envId !== "local" && settings.fetchRemoteAvatars !== true)
     )
       return { url: "" };
-    const url = hosts.find((h) => h.envId === envId)?.avatars?.[name] || "";
-    return { url };
+    const host = hosts.find((h) => h.envId === envId);
+    if (!host?.avatars || !Object.hasOwn(host.avatars, name) ||
+        (hash && host.avatarHashes[name] !== hash)) return { url: "" };
+    return avatarReply(host.avatars[name], sheet);
   });
   handle("act", async (p, { signal } = {}) =>
     json(await action(p, combined(signal))),

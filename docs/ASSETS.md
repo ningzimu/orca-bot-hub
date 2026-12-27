@@ -2,6 +2,8 @@
 
 All visual assets distributed in this repository are original to **Bot Hub for Orca** or deterministically rendered from synthetic fixtures. None contain third-party copyrighted characters, trademarks, real user sessions, or EXIF, XMP, ICC, or personal metadata (the JPEG backdrops contain only a standard JFIF format header). All assets listed below are redistributable under the repository's [MIT License](../LICENSE).
 
+The v0.1.5 Chinese cover and both Chinese Courtyard screenshots were regenerated with the synthetic fixtures to show “忘忧亭 · 已看”. Runtime Orca artwork is never used in these screenshots or distributed with the plugin.
+
 ## Asset Inventory
 
 | Path | Dimensions & Format | Purpose | Origin & Provenance | License |

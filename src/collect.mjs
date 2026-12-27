@@ -1,249 +1,19 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
   accessSync,
   constants,
   existsSync,
-  mkdtempSync,
-  readFileSync,
   realpathSync,
-  rmSync,
   statSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { join, posix, win32 } from "node:path";
-import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+import { posix, win32 } from "node:path";
+import { createAvatarLoader } from "./avatars.mjs";
 import { assemble } from "./model.mjs";
 import { messages } from "./i18n.mjs";
+export { createAvatarLoader };
 const exec = promisify(execFile);
-const AVATAR_NAMES = ["avatar.png", "avatar.jpg", "avatar.jpeg", "avatar.webp"];
-const MAX_AVATAR_BYTES = 2_000_000;
-const MAX_INLINE_BYTES = 120_000;
-const REMOTE_AVATAR_TTL = 5 * 60 * 1000;
-
-function detectImageMime(buf) {
-  if (!buf || buf.length < 12) return null;
-  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47)
-    return "image/png";
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)
-    return "image/jpeg";
-  if (
-    buf[0] === 0x52 &&
-    buf[1] === 0x49 &&
-    buf[2] === 0x46 &&
-    buf[3] === 0x46 &&
-    buf[8] === 0x57 &&
-    buf[9] === 0x45 &&
-    buf[10] === 0x42 &&
-    buf[11] === 0x50
-  )
-    return "image/webp";
-  return null;
-}
-
-function shrinkAvatarBuffer(file, buf, mime) {
-  if (buf.length <= MAX_INLINE_BYTES) return { buf, mime };
-  if (process.platform === "darwin") {
-    const dir = mkdtempSync(join(tmpdir(), "bot-hub-thumb-"));
-    try {
-      const out = join(dir, "thumb.jpg");
-      execFileSync(
-        "sips",
-        [
-          "-Z",
-          "128",
-          "-s",
-          "format",
-          "jpeg",
-          "-s",
-          "formatOptions",
-          "82",
-          file,
-          "--out",
-          out,
-        ],
-        {
-          stdio: "ignore",
-          timeout: 3000,
-        },
-      );
-      const small = readFileSync(out);
-      if (small.length > 0 && small.length <= MAX_INLINE_BYTES)
-        return { buf: small, mime: "image/jpeg" };
-    } catch {
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
-  return buf.length <= MAX_INLINE_BYTES ? { buf, mime } : null;
-}
-
-function avatarEntry(buf, mime) {
-  const url = "data:" + mime + ";base64," + buf.toString("base64");
-  const hash = createHash("sha256").update(buf).digest("hex").slice(0, 12);
-  return { url, hash };
-}
-
-export function readLocalAvatar(botHome, cache = new Map()) {
-  if (!botHome || typeof botHome !== "string") return null;
-  for (const name of AVATAR_NAMES) {
-    const file = join(botHome, name);
-    try {
-      const st = statSync(file);
-      if (!st.isFile() || st.size === 0 || st.size > MAX_AVATAR_BYTES) continue;
-      const prev = cache.get(file);
-      if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size)
-        return prev.url;
-      const raw = readFileSync(file);
-      const mime = detectImageMime(raw);
-      if (!mime) continue;
-      const shrunk = shrinkAvatarBuffer(file, raw, mime);
-      if (!shrunk) continue;
-      const { url } = avatarEntry(shrunk.buf, shrunk.mime);
-      cache.set(file, { mtimeMs: st.mtimeMs, size: st.size, url });
-      return url;
-    } catch {}
-  }
-  return null;
-}
-
-export function createAvatarLoader(signal, execute = exec) {
-  const localCache = new Map();
-  const remoteCache = new Map();
-  const inFlight = new Map();
-  const hosts = new Map();
-
-  function drain(env, queue) {
-    while (queue.active < 2 && queue.waiting.length) {
-      const job = queue.waiting.shift();
-      if (signal.aborted || job.control.signal.aborted) continue;
-      queue.active++;
-      fetchAvatar(env, job).finally(() => {
-        if (inFlight.get(job.cacheKey) === job.control)
-          inFlight.delete(job.cacheKey);
-        queue.active--;
-        drain(env, queue);
-      });
-    }
-    if (!queue.active) hosts.delete(env);
-  }
-
-  function triggerRemoteFetch(env, botHome, cacheKey) {
-    if (
-      signal.aborted ||
-      inFlight.has(cacheKey) ||
-      !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(env) ||
-      !botHome ||
-      typeof botHome !== "string"
-    )
-      return;
-    const control = new AbortController();
-    inFlight.set(cacheKey, control);
-    const queue = hosts.get(env) || { active: 0, waiting: [] };
-    hosts.set(env, queue);
-    queue.waiting.push({ botHome, cacheKey, control });
-    drain(env, queue);
-  }
-
-  async function fetchAvatar(env, { botHome, cacheKey, control }) {
-    const requestSignal = AbortSignal.any([signal, control.signal]);
-    const payload = Buffer.from(botHome, "utf8").toString("base64");
-    const remoteCmd =
-      "python3 -c 'import base64,os,subprocess,sys,tempfile;p=base64.b64decode(sys.argv[1]).decode();" +
-      'f=next((os.path.join(p,n) for n in ("avatar.png","avatar.jpg","avatar.jpeg","avatar.webp") if os.path.isfile(os.path.join(p,n)) and 0<os.path.getsize(os.path.join(p,n))<=2000000),None);' +
-      'b=None\nif f:\n raw=open(f,"rb").read()\n if len(raw)<=120000: b=raw\n else:\n  d=tempfile.mkdtemp();o=os.path.join(d,"t.jpg")\n  try:\n   subprocess.run(["sips","-Z","128","-s","format","jpeg","-s","formatOptions","82",f,"--out",o],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3)\n   if os.path.isfile(o): b=open(o,"rb").read()\n  except Exception: pass\n  finally:\n   try: os.remove(o)\n   except Exception: pass\n   try: os.rmdir(d)\n   except Exception: pass\nif b and len(b)<=120000: sys.stdout.write(base64.b64encode(b).decode())\' ' +
-      payload;
-    try {
-      const { stdout } = await execute(
-        "ssh",
-        [
-          "-o",
-          "BatchMode=yes",
-          "-o",
-          "ConnectTimeout=2",
-          "-o",
-          "StrictHostKeyChecking=yes",
-          env,
-          remoteCmd,
-        ],
-        { timeout: 5500, maxBuffer: 512 * 1024, signal: requestSignal },
-      );
-      if (requestSignal.aborted) return;
-      const raw = (stdout || "").trim();
-      let entry = null;
-      if (raw) {
-        const buf = Buffer.from(raw, "base64");
-        const mime = detectImageMime(buf);
-        if (mime && buf.length <= MAX_INLINE_BYTES)
-          entry = avatarEntry(buf, mime);
-      }
-      remoteCache.set(cacheKey, { entry, at: Date.now() });
-    } catch {
-      if (requestSignal.aborted) return;
-      // A transient SSH failure shouldn't replace an existing portrait.
-      remoteCache.set(cacheKey, {
-        entry: remoteCache.get(cacheKey)?.entry,
-        at: Date.now(),
-      });
-    }
-  }
-
-  function loadAvatars(env, ps, envId, alias, settings) {
-    const avatars = Object.create(null);
-    const avatarHashes = Object.create(null);
-    if (
-      signal.aborted ||
-      settings.preferCustomAvatar === false ||
-      (env !== "local" &&
-        (settings.fetchRemoteAvatars !== true ||
-          !alias ||
-          !envId ||
-          envId === "local"))
-    )
-      return { avatars, avatarHashes };
-    const worktrees = (ps?.worktrees || []).filter(
-      (w) => !w.hostId?.startsWith("runtime:") && w.botHome && w.bot && w.path,
-    );
-    for (const w of worktrees) {
-      if (env === "local") {
-        const url = readLocalAvatar(w.path, localCache);
-        if (url) {
-          avatars[w.bot] = url;
-          avatarHashes[w.bot] = createHash("sha256")
-            .update(url)
-            .digest("hex")
-            .slice(0, 12);
-        }
-      } else {
-        const key = JSON.stringify([envId, w.bot, w.path]);
-        const cached = remoteCache.get(key);
-        if (cached?.entry) {
-          avatars[w.bot] = cached.entry.url;
-          avatarHashes[w.bot] = cached.entry.hash;
-        }
-        if (!cached || Date.now() - cached.at >= REMOTE_AVATAR_TTL)
-          triggerRemoteFetch(alias, w.path, key);
-      }
-    }
-    return { avatars, avatarHashes };
-  }
-  loadAvatars.cancel = (envId) => {
-    if (!envId || envId === "local") localCache.clear();
-    for (const [key, controller] of inFlight) {
-      if (envId && JSON.parse(key)[0] !== envId) continue;
-      controller.abort();
-      inFlight.delete(key);
-    }
-    for (const queue of hosts.values())
-      queue.waiting = queue.waiting.filter(
-        (job) => !job.control.signal.aborted,
-      );
-    for (const key of remoteCache.keys())
-      if (!envId || JSON.parse(key)[0] === envId) remoteCache.delete(key);
-  };
-  signal.addEventListener("abort", () => loadAvatars.cancel(), { once: true });
-  return loadAvatars;
-}
 
 function cliError(code) {
   return Object.assign(Error(messages.en[code]), { code });
@@ -557,7 +327,11 @@ export function collector(
     startIndex = new Map(),
     cache = new Map();
   const lifetime = new AbortController();
-  const loadAvatars = createAvatarLoader(lifetime.signal);
+  const loadAvatars = createAvatarLoader(lifetime.signal, exec, {
+    cliPath: () => {
+      try { return resolveCli(settings().orcaCliPath); } catch { return null; }
+    },
+  });
   async function collect({ env, envId, alias }, signal, limit, fresh) {
     const failedChats = new Set(),
       failedItems = new Set();
@@ -763,12 +537,14 @@ export function collector(
       statusPartial,
       rosterPartial,
     );
-    const { avatars, avatarHashes } = loadAvatars(
+    signal.throwIfAborted();
+    const { avatars, avatarHashes } = await loadAvatars(
       env,
       ps,
       envId,
       alias,
       settings(),
+      Math.min(200, cutoff + Math.floor(limit * 0.15) - Date.now()),
     );
     return {
       env,

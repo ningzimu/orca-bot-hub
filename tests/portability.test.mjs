@@ -346,6 +346,8 @@ test("public manifest and runtime assets match the three-view distribution", () 
   const settings = Object.fromEntries(
     manifest.contributes.settings.map((s) => [s.key, s.default]),
   );
+  assert.equal(settings.notifyOnNeedsYou, false);
+  assert.equal(settings.notifyOnDone, false);
   assert.equal(settings.fetchRemoteAvatars, false);
   assert.equal(settings.hideNotificationDetails, false);
   assert.equal(settings.language, "auto");

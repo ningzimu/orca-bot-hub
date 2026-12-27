@@ -93,7 +93,7 @@ https://github.com/user-attachments/assets/f534de96-1bfd-4842-92de-20c78ebeb5c1
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/zh-CN/screenshots/courtyard-dark.webp">
   <source media="(prefers-color-scheme: light)" srcset="docs/zh-CN/screenshots/courtyard-light.webp">
-  <img alt="中文界面森林庭院视图：按状态将 Bot 分布到静思亭、茶吧檐廊、中庭广场与青青草坪四个区域。" src="docs/zh-CN/screenshots/courtyard-light.webp" width="100%">
+  <img alt="中文界面森林庭院视图：按状态将 Bot 分布到静思亭、忘忧亭、中庭广场与青青草坪四个区域。" src="docs/zh-CN/screenshots/courtyard-light.webp" width="100%">
 </picture>
 
 <details>
@@ -106,7 +106,7 @@ https://github.com/user-attachments/assets/f534de96-1bfd-4842-92de-20c78ebeb5c1
 </details>
 
 - **昼夜自适应森林庭院**：随 Orca 浅色 / 深色主题自动切换日光与夜景插画背景。
-- **四区状态一目了然**：**静思亭 · 待处理**（一键**全已阅**与**重试异常**）、**茶吧檐廊 · 已看**（离开后自动归位，也可一键**清空**）、**中庭广场 · 工作中**（实时展示忙碌中的 Bot 与项目任务）、**青青草坪 · 就绪**（空闲待命的 Bot）。
+- **四区状态一目了然**：**静思亭 · 待处理**（一键**全已阅**与**重试异常**）、**忘忧亭 · 已看**（离开后自动归位，也可一键**清空**）、**中庭广场 · 工作中**（实时展示忙碌中的 Bot 与项目任务）、**青青草坪 · 就绪**（空闲待命的 Bot）。
 - **空闲项目**在当前范围内没有 Bot 时也会出现在草坪上。有 Bot 时，选择**仅项目**即可查看空闲项目。
 - **拥挤时自动分页**：条目较多时自动分页，区域计数与批量操作仍覆盖符合当前筛选的全部页面。
 
@@ -176,16 +176,16 @@ orca plugin uninstall ningzimu.bot-hub
 | --- | --- | --- |
 | **Language**（`language`） | 跟随 Orca（`auto`） | 切换跟随 Orca 语言、英文或简体中文 |
 | **Hide names and session details in notifications**（`hideNotificationDetails`） | 关闭 | 隐藏机器名、Bot 名与标题，仅显示短状态词（如「待拍板」「中断」「完成」）与通用会话数 |
-| **Notify on interruptions and requests for input**（`notifyOnNeedsYou`） | 开启 | 有会话需要你拍板或发生异常中断时弹桌面通知 |
-| **Notify when a top-level bot finishes**（`notifyOnDone`） | 开启 | 顶层 Bot 完成工作时弹桌面通知（暂缓期间自动静音） |
+| **Notify on interruptions and requests for input**（`notifyOnNeedsYou`） | 关闭 | 有会话需要你拍板或发生异常中断时弹桌面通知 |
+| **Notify when a top-level bot finishes**（`notifyOnDone`） | 关闭 | 顶层 Bot 完成工作时弹桌面通知（暂缓期间自动静音） |
 | **Include paired machines**（`includeRemoteEnvironments`） | 开启 | 聚合已配对机器上的 Bot 与项目 |
 | **Paired machine names**（`remoteEnvironmentsFilter`） | 留空（全部） | 只看指定几台配对机器时填写机器名（英文逗号分隔、区分大小写） |
-| **Show custom bot avatars**（`preferCustomAvatar`） | 开启 | 显示 Bot 的自定义头像；关闭则使用内置几何图标 |
+| **Show custom bot avatars**（`preferCustomAvatar`） | 开启 | 三个视图都显示上传图片、Emoji 和 Orca 吉祥物，保留吉祥物的底色与装扮 |
 | **Fetch avatars over SSH**（`fetchRemoteAvatars`） | 关闭 | 可选开关：开启后通过免密 SSH 拉取配对机器的自定义头像（以机器名作为 SSH 别名） |
 | **Refresh interval**（`pollIntervalSeconds`） | `5` 秒（`3`–`60`） | 后台自动刷新间隔，配对机器多时可适当调大 |
 | **Orca CLI executable**（`orcaCliPath`） | 自动探测 | 自定义 Orca CLI 绝对路径（一般无需填写） |
 
-*桌面通知保持精简直观：本机通知直接显示「名称 · 状态」（如 `Atlas · 完成`），配对机器仅在末尾以括号标注机器名（如 `Atlas · 待拍板（工作室）`），正文展示会话标题或简短的「主聊」/「待办」标签。*
+*两类桌面通知默认关闭，升级后保留你已保存的选择。本机通知显示「名称 · 状态」（如 `Atlas · 完成`），配对机器仅在末尾以括号标注机器名（如 `Atlas · 待拍板（工作室）`），正文展示会话标题或简短的「主聊」/「待办」标签。*
 
 ---
 
@@ -204,8 +204,10 @@ orca plugin uninstall ningzimu.bot-hub
 
 - **为什么看不到「全部机器」下拉框？**
   正常设计：只有本机时会自动隐藏，配对其他机器后自动出现。
+- **头像从哪里来？**
+  Bot Hub 读取每个 Bot 的上传图片和 Emoji，吉祥物原画与装扮取自本机安装的 Orca。找不到原画时显示默认图标，缺少装扮时仍显示吉祥物。
 - **为什么远端机器上的 Bot 显示的是几何图标，而不是自定义头像？**
-  出于默认隐私安全，**Fetch avatars over SSH** 默认关闭。到插件设置里打开该开关，并确保本机能免密 `ssh <机器名>` 即可显示。
+  出于默认隐私安全，**Fetch avatars over SSH** 默认关闭。到插件设置里打开该开关，并确保对方机器已安装 Python 3，且本机执行 `ssh <机器名>` 无需交互确认。
 - **为什么点「关闭旁聊」提示需要升级？**
   关闭旁聊功能依赖 Orca **`1.4.321+`** 新增的能力，需要本机与目标配对机都升级到 `1.4.321` 或更高版本；其他功能不受影响。
 - **点击配对机器的旁聊时，打开了工作区但没自动切到对应子标签？**

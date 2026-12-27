@@ -70,7 +70,7 @@ function setup(t, overrides = {}) {
       get: async () =>
         fixture.readSettings
           ? fixture.readSettings()
-          : { language: "zh-CN", pollIntervalSeconds: 60 },
+          : { language: "zh-CN", pollIntervalSeconds: 60, notifyOnDone: true, notifyOnNeedsYou: true },
       onDidChange(fn) {
         fixture.configure = fn;
         return { dispose() {} };
@@ -1056,7 +1056,63 @@ test("A14 both ID formats retain the target but only the chat shows its live rep
   }
 });
 
+test("portrait RPC keeps bytes out of state and rejects stale hashes, disabled settings and failed reads", async t => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "hub-rpc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const update = avatar => writeFileSync(join(dir, "bot.json"), JSON.stringify({ avatar }));
+  update("🌱");
+  const f = setup(t, {
+    intercept(_, args) {
+      if (args[0] === "worktree")
+        return { worktrees: [{ bot: "A", botHome: true, path: dir }] };
+    },
+  });
+  await flush();
+  const host = f.rpc.state().hosts[0];
+  const params = { envId: "local", name: "A", hash: host.avatarHashes.A };
+  assert.ok(params.hash);
+  assert.equal(host.avatars, undefined);
+  assert.doesNotMatch(JSON.stringify(host), /🌱|data:image/);
+  assert.equal(f.rpc.avatar(params).emoji, "🌱");
+  update("🌤️");
+  await f.refresh();
+  assert.deepEqual(f.rpc.avatar(params), { url: "" });
+  delete params.hash;
+  assert.equal(f.rpc.avatar(params).emoji, "🌤️");
+  for (const setting of [{ preferCustomAvatar: false }, null]) {
+    f.readSettings = () => setting;
+    await f.configure();
+    await flush();
+    assert.deepEqual(f.rpc.avatar(params), { url: "" });
+  }
+});
+
+test("desktop alerts default to silent and each saved opt-in works independently", async (t) => {
+  for (const [state, key] of [
+    ["done", "notifyOnDone"],
+    ["failed", "notifyOnNeedsYou"],
+    ["needs_you", "notifyOnNeedsYou"],
+  ]) {
+    for (const flags of [{}, { notifyOnDone: true }, { notifyOnNeedsYou: true }]) {
+      const f = setup(t, {
+        chats: [{ ...side, state: "working" }],
+        readSettings: () => flags,
+      });
+      await flush();
+      f.chats[0].state = state;
+      await f.refresh();
+      assert.equal(f.notices().length, flags[key] ? 1 : 0);
+      await f.worker.dispose();
+    }
+  }
+});
+
 const privateSettings = {
+  notifyOnNeedsYou: true,
+  notifyOnDone: true,
   includeRemoteEnvironments: false,
   hideNotificationDetails: true,
 };
@@ -1114,6 +1170,8 @@ test("P0-01 invalid settings fail closed after a successful poll and refresh ret
     [],
     "error",
     { hideNotificationDetails: "true" },
+    { notifyOnDone: 1 },
+    { notifyOnNeedsYou: "true" },
   ]) {
     f.readSettings = () => value;
     await f.configure();
@@ -1676,7 +1734,7 @@ test("snoozed work wakes immediately on input or interruption with short, privac
       const f = setup(t, {
         discovery: remote("paired"),
         chats: [{ ...side, state: "working" }],
-        readSettings: () => ({ language, hideNotificationDetails }),
+        readSettings: () => ({ language, hideNotificationDetails, notifyOnNeedsYou: true }),
       });
       await flush();
       for (const r of f.rpc.state().rows) {

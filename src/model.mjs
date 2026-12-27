@@ -153,7 +153,7 @@ export function notice(r, s, old, settings, now, baseline, lang = "en") {
   let title;
   if (
     ["interrupted", "needs_you"].includes(s.bucket) &&
-    settings.notifyOnNeedsYou !== false &&
+    settings.notifyOnNeedsYou === true &&
     (s.bucket !== old?.bucket || s.turn !== old?.turn)
   )
     title = s.bucket === "interrupted"
@@ -164,7 +164,7 @@ export function notice(r, s, old, settings, now, baseline, lang = "en") {
     ["review", "viewed"].includes(s.bucket) &&
     r.isBot &&
     !r.delegatedFrom &&
-    settings.notifyOnDone !== false
+    settings.notifyOnDone === true
   )
     title = m.notificationDone;
   if (!title || settings.hideNotificationDetails === true) return title;

@@ -69,7 +69,7 @@ const pairs = {
   settled: ["Done", "已搞定"],
   waiting: ["Needs you", "等你拍板"],
   pavilion: ["Needs attention", "静思亭 · 待处理"],
-  terrace: ["Read", "茶吧檐廊 · 已看"],
+  terrace: ["Read", "忘忧亭 · 已看"],
   plaza: ["Working", "中庭广场 · 工作中"],
   lawn: ["Ready", "青青草坪 · 就绪"],
   forest: ["Forest courtyard", "森林庭院"],
