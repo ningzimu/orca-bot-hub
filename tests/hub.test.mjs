@@ -944,6 +944,48 @@ test("a superseded paired reply cannot steal the new workspace", async () => {
   assert.deepEqual(calls, []);
 });
 
+test("Windows separators match main paths, bot homes and live dispatches without rewriting open targets", async () => {
+  const path = "D:\\Demo\\Main";
+  const id = "demo::" + path;
+  const homeId = "folder:D:\\Demo\\Home";
+  const rows = assemble(
+    "local",
+    { worktrees: [
+      { path: "D:/Demo/Main", isMainWorktree: true },
+      {
+        path, worktreeId: id, workspaceKind: "git", displayName: path,
+        agents: [{ orcaSessionId: "tab", state: "working" }],
+      },
+      { worktreeId: homeId, botHome: true, bot: "Demo" },
+      { path: "/demo/a/b", isMainWorktree: true },
+      {
+        path: "/demo/a\\b", workspaceKind: "git", displayName: "separate",
+        agents: [{ orcaSessionId: "unix" }],
+      },
+    ] },
+    [{ orcaSessionId: "side", kind: "chat", worktreeId: "folder:D:/Demo/Home" }],
+    [],
+    [{ dispatchId: "dispatch", liveness: "live", workspace: "demo::D:/Demo/Main" }],
+  );
+  assert.equal(rows.length, 3);
+  const tab = rows.find((r) => r.id === "tab");
+  assert.ok(tab.related && !tab.worktree);
+  assert.equal(tab.path, path);
+  assert.equal(tab.workspaceKey, "demo::D:/Demo/Main");
+  assert.equal(JSON.parse(tab.key)[1], "D:/Demo/Main");
+  assert.equal(rows.find((r) => r.id === "unix").worktree, "separate");
+  const side = rows.find((r) => r.id === "side");
+  assert.ok(side.isBot && side.stale && !side.canSend);
+  assert.equal(side.workspaceId, homeId);
+  await openTarget(tab, {
+    async call(method, args) {
+      assert.equal(method, "workspace.open");
+      assert.equal(args.workspaceId, id);
+      return { opened: true };
+    },
+  });
+});
+
 test("native folder chats, main checkouts and terminal panes use their own targets", async () => {
   const rows = assemble(
     "local",

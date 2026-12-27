@@ -778,6 +778,15 @@ function exercise() {
       for (const pawn of pawns) {
         for (const selector of ["img", ".tag"])
           record(pawn.querySelector(selector), bounds);
+        const label = pawn.querySelector(".tag span");
+        const tag = box(label.parentElement);
+        const line = box(label);
+        const font = parseFloat(getComputedStyle(label).fontSize);
+        // Even a crowded nameplate must leave vertical space for CJK glyphs.
+        if (line.height < 1.35 * font ||
+            Math.min(line.top - tag.top, tag.bottom - line.bottom) < 1.5 ||
+            label.scrollHeight > label.clientHeight + 1)
+          result.clipped++;
         for (const el of pawn.querySelectorAll(".tick,small"))
           if (el.getBoundingClientRect().width) record(el, bounds);
       }
@@ -944,6 +953,27 @@ function exercise() {
   render({ ...snapshot, filters: { scope: "invalid", host: "gone" } });
   if (machines.value || scope !== "all") result.filterErrors++;
   verify(sample);
+  const quiet = projects.slice(0, 2).map((r) => ({ ...r, bucket: "idle" }));
+  for (const withBots of [false, true]) {
+    render({
+      hosts: [{ ...hosts[0], names: withBots ? hosts[0].names : [] }],
+      filters: { host: "all", scope: withBots ? "projects" : "all" },
+      ...sessionSummary(withBots ? [bots[0], ...quiet] : quiet),
+    });
+    checkGarden();
+    if (document.querySelectorAll(".lawn .pawn").length !== 2 ||
+        document.querySelector(".garden-empty")) result.filterErrors++;
+  }
+  render({ hosts: [{ env: "local", names: [], online: false }],
+    rows: [], cliMissing: true, incomplete: true });
+  for (const tab of buttons) {
+    tab.click();
+    const card = document.querySelector(".cli-help");
+    if (!card || !card.querySelector("#cli-refresh") ||
+        card.scrollWidth > card.clientWidth ||
+        document.documentElement.scrollWidth > innerWidth)
+      result.clipped++;
+  }
   return { ...result, summary };
 }
 
@@ -973,7 +1003,7 @@ try {
           labels,
         )};${publicBucket.toString()};${sessionSummary.toString()};window.exercise = ${exercise.toString()}</script></body>`,
       );
-    const widths = [280, 320, 341, 360, 420, 540, 645, 960];
+    const widths = [280, 300, 320, 340, 341, 360, 420, 540, 645, 960];
     const frames = widths.map(
       (width) =>
         `<iframe width="${width}" height="${Math.max(

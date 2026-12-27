@@ -27,7 +27,7 @@ src/collect.mjs ──▶ src/model.mjs ──▶ src/worker.mjs ◀──▶ pa
 - `src/i18n.mjs` — Paired `en` and `zh-CN` string catalog and locale resolution.
 - `panel/index.html` — Self-contained HTML/CSS/JS panel for the three views (`1. Inbox` default, `2. Sessions`, `3. Courtyard`), keyed DOM reconciliation, and keyboard/IME handling.
 - `tests/*.test.mjs` — Offline unit & regression suites (`audit`, `close`, `collect`, `hub`, `i18n`, `panel`, `portability`).
-- `tests/layout.mjs` — Headless Chrome layout matrix: 2 locales (`en`, `zh-CN`) × 2 themes (`light`, `dark`) × 8 widths (`280–960 px`, 32 cases).
+- `tests/layout.mjs` — Headless Chrome layout matrix covering 2 locales (`en`, `zh-CN`) × 2 themes (`light`, `dark`) × 10 widths (`280–960 px`, 40 cases).
 - `tests/fixtures/demo.mjs` & `scripts/demo.mjs` — Pure synthetic data & isolated Chromium/cwebp pipeline generating 7 EN WebPs (`docs/`) and 7 zh-CN WebPs (`docs/zh-CN/`).
 - `scripts/smoke-local.mjs` — Manual local diagnostic (anonymous local counts by default; `--remote` polls paired hosts; `--names` prints host/bot names). Never run in CI.
 
@@ -42,7 +42,7 @@ Do not regress any of the following behaviors when modifying code:
 - macOS `sips` resizing (> 120 KB avatars) must delete temporary JPEGs immediately after reading.
 
 ### 2. CLI Discovery, Polling, Pagination & Degradation
-- CLI resolution order: explicit `orcaCliPath` (absolute executable path; `.exe` on Windows rejecting `.cmd`/`.bat`; never silently fall back on invalid explicit path) → `ORCA_CLI_COMMAND` (when visible in worker env) → platform defaults (macOS app/PATH `orca`; Linux `orca-ide` or `~/.orca/cli/bin/orca` skipping bare `orca`; Windows `~\.orca\cli\bin\orca.exe` or `orca.exe`). Strip inherited `ORCA_ENVIRONMENT` and `ORCA_PAIRING_CODE` before spawning CLI.
+- Resolve the CLI in order from explicit `orcaCliPath` → `ORCA_CLI_COMMAND` (when visible in worker env) → platform defaults. An explicit setting must expand to an absolute executable path and must never silently fall back. Windows requires a native `.exe`, rejects `.cmd`/`.bat` and skips the desktop launcher. Check bundled resources, the user CLI, common installs and then PATH. On Linux check PATH for `orca-ide`, then `~/.local/bin/orca-ide` and `~/.orca/cli/bin/orca`, skipping bare `orca`. On macOS check the app bundles and PATH for `orca`. Strip inherited `ORCA_ENVIRONMENT` and `ORCA_PAIRING_CODE` before spawning CLI.
 - Timeouts & concurrency: 5.5 s local host budget, 12 s remote host budget, up to 900 ms initial multi-host merge wait. Per-host bot `chats` and `item list` queries run at most **4 concurrent CLI processes** with wave deadlines and post-failure rotation so slow bots cannot starve healthy ones.
 - Pagination: `bot item list` and local `orchestration worker-list` must follow `nextCursor` within budget, deduplicate by ID, and guard against repeated cursors. Incomplete pagination or `warnings`/`truncated` marks `partial=true` and must **never** enter the 10 s complete cache or trigger 7-day orphan pruning. Any incomplete signal on `bot chats` triggers degraded read-only protection.
 - Open item states: support `planned`, `working`, `waiting`, `needs_you` / `needs-you` (plus legacy `in_progress`), and exclude terminal states (`done`, `canceled`, `cancelled`, or `closedAt`) before checking owner.
@@ -79,7 +79,7 @@ Run before finishing any change (never close real user chats or alter unrelated 
 
 ```sh
 npm test                       # Offline unit & regression tests (all must pass)
-npm run test:layout            # 32-case EN/zh-CN × Light/Dark × 8-width layout matrix (required for UI/i18n edits)
+npm run test:layout            # 40-case EN/zh-CN × Light/Dark × 10-width layout matrix (required for UI/i18n edits)
 orca plugin validate .         # Manifest schema & capability validation (Linux: orca-ide)
 orca plugin inspect . --json   # Package file count, bytes, contentHash, valid=true
 orca plugin check .            # Plugin health check

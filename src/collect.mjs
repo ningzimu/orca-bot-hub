@@ -3,8 +3,10 @@ import { promisify } from "node:util";
 import {
   accessSync,
   constants,
+  existsSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
 } from "node:fs";
@@ -247,6 +249,55 @@ function cliError(code) {
   return Object.assign(Error(messages.en[code]), { code });
 }
 
+function cleanPath(input, home, vars) {
+  if (typeof input !== "string") throw cliError("cliPath");
+  let file = input.trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+  if (vars) {
+    file = file.replace(/%([^%]+)%/g, (_, key) => {
+      const value = vars.get(key.toUpperCase());
+      if (!value) throw cliError("cliPath");
+      return value;
+    });
+  }
+  if (file.startsWith("~/") || (vars && file.startsWith("~\\")))
+    file = home + file.slice(1);
+  if (!file || /[\0\r\n]/.test(file)) throw cliError("cliPath");
+  return vars ? win32.normalize(file) : file;
+}
+
+function windowsDefaults(vars, home, execPath, absolute) {
+  const candidates = [];
+  const add = (root, suffix) => {
+    if (absolute(root)) candidates.push(win32.join(root, suffix));
+  };
+  const bundled = "resources/bin/orca.exe";
+  add(vars.get("ORCA_APP_RESOURCES_PATH"), "bin/orca.exe");
+  if (absolute(execPath)) {
+    const dir = win32.dirname(execPath);
+    const resources = dir.match(/^(.+[\\/]resources)(?:[\\/]|$)/i)?.[1];
+    add(resources ?? win32.join(dir, "resources"), "bin/orca.exe");
+  }
+  add(home, ".orca/cli/bin/orca.exe");
+  const local = vars.get("LOCALAPPDATA") || win32.join(home, "AppData/Local");
+  add(local, "Programs/Orca/" + bundled);
+  add(local, "Orca/" + bundled);
+  add(vars.get("PROGRAMFILES"), "Orca/" + bundled);
+  return candidates;
+}
+
+// Windows file names are case insensitive. An install root on PATH can
+// resolve "orca.exe" to the desktop app, even when the CLI is absent.
+function desktopApp(file, execPath, resources) {
+  if (!/^orca\.exe$/i.test(win32.basename(file))) return false;
+  const dir = win32.dirname(file);
+  const key = (value) => win32.normalize(value).toLowerCase();
+  return (
+    /^orca$/i.test(win32.basename(dir)) ||
+    (execPath && key(file) === key(execPath)) ||
+    (resources && key(dir) === key(win32.dirname(resources)))
+  );
+}
+
 // Only auto-discovered candidates can fall through. An explicit override
 // must never silently dispatch an operation to another installation.
 export function resolveCli(
@@ -255,56 +306,89 @@ export function resolveCli(
     platform = process.platform,
     env = process.env,
     home = homedir(),
+    execPath = process.execPath,
     check = (file) => {
       if (!statSync(file).isFile()) throw cliError("cliPath");
       accessSync(file, constants.X_OK);
+      if (platform !== "win32" && platform !== "linux") return;
+      const target = realpathSync.native(file);
+      if (
+        platform === "win32" &&
+        /^orca\.exe$/i.test(win32.basename(target)) &&
+        existsSync(win32.join(win32.dirname(target), "resources", "app.asar"))
+      )
+        throw cliError("cliWindows");
+      return target;
     },
   } = {},
 ) {
   const windows = platform === "win32";
   const path = windows ? win32 : posix;
+  const vars = windows
+    ? new Map(Object.entries(env).map(([k, v]) => [k.toUpperCase(), v]))
+    : null;
+  // A leading slash alone still depends on the current drive on Windows.
+  const absolute = (file) =>
+    !!file &&
+    path.isAbsolute(file) &&
+    (!windows || /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(file));
+  if (absolute(vars?.get("USERPROFILE"))) home = vars.get("USERPROFILE");
   const explicit = configured != null && configured !== "";
-  const chosen = explicit ? configured : env.ORCA_CLI_COMMAND;
-  if (chosen && windows && /\.(cmd|bat)$/i.test(chosen))
+  const hint = vars?.get("ORCA_CLI_COMMAND") ?? env.ORCA_CLI_COMMAND;
+  const chosen =
+    explicit || hint
+      ? cleanPath(explicit ? configured : hint, home, vars)
+      : null;
+  if (chosen && windows && !/\.exe$/i.test(chosen))
     throw cliError("cliWindows");
-  if (explicit && (typeof chosen !== "string" || !chosen.trim()))
-    throw cliError("cliPath");
   const command = windows
     ? "orca.exe"
     : platform === "linux"
       ? "orca-ide"
       : "orca";
-  if (
-    chosen &&
-    (/[\0\r\n]/.test(chosen) ||
-      (!path.isAbsolute(chosen) && (explicit || chosen !== command)))
-  )
+  if (chosen && !absolute(chosen) && (explicit || chosen !== command))
     throw cliError("cliPath");
   const onPath = (name) =>
-    (env.PATH || env.Path || "")
+    (env.PATH || env.Path || vars?.get("PATH") || "")
       .split(path.delimiter)
-      .filter((dir) => path.isAbsolute(dir))
+      .map((dir) => windows ? dir.trim().replace(/^"(.*)"$/, "$1") : dir)
+      .filter(absolute)
       .map((dir) => path.join(dir, name));
   const mac = "Applications/Orca.app/Contents/Resources/bin/orca";
   const candidates = chosen
-    ? path.isAbsolute(chosen)
+    ? absolute(chosen)
       ? [chosen]
       : onPath(chosen)
     : platform === "darwin"
       ? ["/" + mac, path.join(home, mac), ...onPath("orca")]
       : platform === "linux"
-        ? [...onPath("orca-ide"), path.join(home, ".orca/cli/bin/orca")]
+        ? [
+            ...onPath("orca-ide"),
+            path.join(home, ".local/bin/orca-ide"),
+            path.join(home, ".orca/cli/bin/orca"),
+          ]
         : windows
-          ? [path.join(home, ".orca/cli/bin/orca.exe"), ...onPath("orca.exe")]
+          ? [
+              ...windowsDefaults(vars, home, execPath, absolute),
+              ...onPath("orca.exe"),
+            ]
           : [];
+  const unsafe = (file) =>
+    windows
+      ? !/\.exe$/i.test(file) ||
+        desktopApp(file, execPath, vars.get("ORCA_APP_RESOURCES_PATH"))
+      : platform === "linux" &&
+        /^\/(?:usr\/)?bin\/orca$/.test(posix.normalize(file));
   let failure;
-  for (const file of candidates) {
-    if (windows && !/\.exe$/i.test(file)) throw cliError("cliWindows");
+  for (const file of new Set(candidates)) {
     try {
-      check(file);
+      if (unsafe(file)) continue;
+      const target = check(file);
+      if (typeof target === "string" && target !== file && unsafe(target))
+        continue;
       return file;
     } catch (e) {
-      if (e.code !== "ENOENT") failure = e;
+      if (e.code !== "ENOENT" && e.code !== "cliWindows") failure = e;
     }
   }
   throw cliError(
@@ -318,6 +402,9 @@ export function resolveCli(
   );
 }
 
+const parseOutput = (stdout) =>
+  JSON.parse(String(stdout).replace(/^\uFEFF/, ""));
+
 export function cli(path, execute = exec) {
   return async (env, args, signal) => {
     const closing =
@@ -326,8 +413,8 @@ export function cli(path, execute = exec) {
     try {
       // Never allow inherited pairing variables to redirect local reads or writes.
       const childEnv = { ...process.env };
-      delete childEnv.ORCA_ENVIRONMENT;
-      delete childEnv.ORCA_PAIRING_CODE;
+      for (const key of Object.keys(childEnv))
+        if (/^ORCA_(ENVIRONMENT|PAIRING_CODE)$/i.test(key)) delete childEnv[key];
       const { stdout } = await execute(
         file,
         [
@@ -344,7 +431,7 @@ export function cli(path, execute = exec) {
       );
       let x;
       try {
-        x = JSON.parse(stdout);
+        x = parseOutput(stdout);
       } catch {
         throw cliError("cliJson");
       }
@@ -357,7 +444,7 @@ export function cli(path, execute = exec) {
         // 1.4.321 exits 1 if even one chat was refused. Keep the receipt.
         let receipt;
         try {
-          receipt = JSON.parse(e.stdout);
+          receipt = parseOutput(e.stdout);
         } catch {}
         if (e.code === 1 && receipt?.ok === true && receipt.result?.chats)
           return receipt.result;
@@ -454,8 +541,8 @@ function errorCode(error) {
     : "cliRequest";
 }
 
-const warned = (page) => !!(page.truncated || page.warnings?.length);
-const incompleteSource = (page) => warned(page) || !!page.nextCursor;
+const warned = (page) => !!(page.partial || page.truncated || page.warnings?.length);
+export const incompleteSource = (page) => warned(page) || !!page.nextCursor;
 const paginationHint =
   /^Showing \d+ of \d+ (?:Dispatches|[Ii]tems), newest first; more are on later pages\. Follow page\.nextCursor with --cursor\.$/;
 
@@ -535,7 +622,7 @@ export function collector(
             warnings = warnings.filter(
               (w) => typeof w !== "string" || !paginationHint.test(w),
             );
-          partial ||= !!page.partial || warned({ ...page, warnings });
+          partial ||= warned({ ...page, warnings });
           if (cursor == null || cursor === "") break;
           if (!continuing || cursors.has(cursor)) {
             partial = true;
@@ -689,6 +776,7 @@ export function collector(
       online: true,
       errors,
       directoryFailed: directory.status === "rejected",
+      directoryIncomplete,
       statusPartial,
       projectCount: ps.worktrees.filter(
         (w) => !w.bot && !w.hostId?.startsWith("runtime:"),

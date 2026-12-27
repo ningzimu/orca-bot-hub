@@ -107,6 +107,7 @@ https://github.com/user-attachments/assets/f534de96-1bfd-4842-92de-20c78ebeb5c1
 
 - **昼夜自适应森林庭院**：随 Orca 浅色 / 深色主题自动切换日光与夜景插画背景。
 - **四区状态一目了然**：**静思亭 · 待处理**（一键**全已阅**与**重试异常**）、**茶吧檐廊 · 已看**（离开后自动归位，也可一键**清空**）、**中庭广场 · 工作中**（实时展示忙碌中的 Bot 与项目任务）、**青青草坪 · 就绪**（空闲待命的 Bot）。
+- **空闲项目**在当前范围内没有 Bot 时也会出现在草坪上。有 Bot 时，选择**仅项目**即可查看空闲项目。
 - **拥挤时自动分页**：条目较多时自动分页，区域计数与批量操作仍覆盖符合当前筛选的全部页面。
 
 ---
@@ -210,7 +211,7 @@ orca plugin uninstall ningzimu.bot-hub
 - **点击配对机器的旁聊时，打开了工作区但没自动切到对应子标签？**
   本机窗口有时无法直接确认远端精确标签页聚焦。此时底部会弹出预览栏显示摘要和 8 位短 ID，对照 Orca 顶栏一键点选即可。
 - **提示找不到 Orca CLI 怎么办？**
-  确认已安装 Orca 桌面端，或在插件设置的 **Orca CLI executable** 中填入 CLI 可执行文件的绝对路径（Linux 用 `orca-ide` 或 `~/.orca/cli/bin/orca`，Windows 用原生 `orca.exe`）。
+  前往 **Settings → Plugins → Bot Hub for Orca**，在 **Orca CLI executable**（`orcaCliPath`）中填入 CLI 路径，保存后点击**刷新**。Windows 请选 Orca 安装目录下的 `resources\bin\orca.exe`。Linux 可尝试 `~/.local/bin/orca-ide` 或 `~/.orca/cli/bin/orca`。
 
 ---
 

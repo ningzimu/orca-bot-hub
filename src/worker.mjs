@@ -3,6 +3,7 @@ import {
   cli,
   collector,
   environments,
+  incompleteSource,
   retryArgs,
   validateEnvironments,
 } from "./collect.mjs";
@@ -192,6 +193,7 @@ function mergeRows(host, result) {
     const unavailable =
       (r.isBot || r.item) &&
       (result.directoryFailed ||
+        (result.directoryIncomplete && !result.names.includes(r.name)) ||
         (r.item ? result.failedItems : result.failedChats).includes(r.name));
     if (
       unavailable ||
@@ -215,9 +217,13 @@ function mergeRows(host, result) {
     r.canSend = false;
   }
   result.rows = rows;
-  if (result.directoryFailed) {
-    result.failedBots = [...host.names];
-    result.names = [...host.names];
+  if (result.directoryFailed || result.directoryIncomplete) {
+    for (const name of host.names) {
+      if (result.names.includes(name)) continue;
+      result.names.push(name);
+      result.failedBots.push(name);
+      result.failedChats.push(name);
+    }
   }
   for (const row of rows)
     if (row.isBot && row.stale && !result.names.includes(row.name))
@@ -238,6 +244,7 @@ export function start(orca, run = cli) {
     list = [],
     last = 0,
     discovery,
+    discoveryFailed = false,
     timer,
     batch,
     published,
@@ -371,6 +378,14 @@ export function start(orca, run = cli) {
       };
     };
     const visible = configured ? hosts : [];
+    // Keep a saved selection inert across a cold or incomplete discovery.
+    // Never use the stored ID to start a poll before the host is confirmed.
+    const pendingHost =
+      configured && filters.host !== "all" &&
+      !visible.some((h) => h.envId === filters.host);
+    const cliMissing = visible.some(
+      (h) => h.envId === "local" && h.error === "cliMissing",
+    );
     const sessions = visible.flatMap((h) =>
       h.rows.map((r) => ({
         ...r,
@@ -396,12 +411,8 @@ export function start(orca, run = cli) {
     );
     return json({
       lang: lang(),
-      filters: {
-        scope: filters.scope,
-        host: visible.some((h) => h.envId === filters.host)
-          ? filters.host
-          : "all",
-      },
+      filters: { scope: filters.scope, host: configured ? filters.host : "all" },
+      pendingHost: !!pendingHost,
       messages: messages[lang()],
       hosts: visible.map(
         ({ rows, avatars, lifetime, alias, owners, ...h }) => ({
@@ -415,18 +426,26 @@ export function start(orca, run = cli) {
         }),
       ),
       ...sessionSummary(sessions),
+      cliMissing,
+      loading: visible.some((h) => h.online == null) || (!!discovery && !last),
       preferCustomAvatar: !!configured && settings.preferCustomAvatar !== false,
       incomplete:
         !configured ||
-        warning === "discoveryFailed" ||
-        hosts.some((h) => !h.online || h.partial),
+        discoveryFailed ||
+        hosts.some((h) => h.online === false || h.partial),
       warning: [
         translate(settingsWarning),
+        discoveryFailed &&
+          translate(list.length ? "discoveryCached" : "discoveryFailed"),
         translate(warning),
         translate(filterWarning),
         translate(storageWarning),
         ...visible
-          .filter((h) => h.error || h.partial)
+          .filter(
+            (h) =>
+              (h.error || h.partial) &&
+              !(cliMissing && !sessions.length && h.error === "cliMissing"),
+          )
           .map((h) =>
             [
               machine(h.env, lang()),
@@ -466,7 +485,7 @@ export function start(orca, run = cli) {
     );
     const text = truncate(
       counts.map((x) => x.join(" ")).join(" · ") +
-        (visible.some((h) => !h.online) ? " · " + translate("barOffline") : ""),
+        (visible.some((h) => h.online === false) ? " · " + translate("barOffline") : ""),
       64,
     );
     const status = {
@@ -609,10 +628,12 @@ export function start(orca, run = cli) {
           .then(() => call(null, ["environment", "list"], signal))
           .then(async (x) => {
             if (signal.aborted) return;
+            if (!x || incompleteSource(x)) throw Error("INCOMPLETE_DISCOVERY");
             const candidate = validateEnvironments(x?.environments);
             const existing = new Set(hosts);
             list = candidate;
             last = Date.now();
+            discoveryFailed = false;
             warning = "";
             sync(true);
             await Promise.all(
@@ -620,10 +641,13 @@ export function start(orca, run = cli) {
             );
           })
           .catch(() => {
-            if (!signal.aborted) warning = "discoveryFailed";
+            if (!signal.aborted) discoveryFailed = true;
           })
           .finally(() => {
-            if (!signal.aborted) discovery = null;
+            if (signal.aborted) return;
+            discovery = null;
+            // Discovery may settle after the initial merge window and all polls.
+            if (!batch) publish();
           });
       jobs.push(discovery);
     }
@@ -763,8 +787,9 @@ export function start(orca, run = cli) {
         throw Error(translate("retryFailed"));
       sending.add(key);
       try {
-        const { agents } = await call(r.envId, ["agent", "list"], signal);
-        const a = agents.find(
+        const live = await call(r.envId, ["agent", "list"], signal);
+        if (incompleteSource(live)) throw Error(translate("notSent"));
+        const a = live.agents.find(
           (x) => sessionId(x.orcaSessionId) === id && x.kind === "chat",
         );
         if (r.isBot) {
@@ -778,9 +803,7 @@ export function start(orca, run = cli) {
           );
           if (
             (roster.bot != null && roster.bot !== r.name) ||
-            roster.truncated ||
-            roster.nextCursor ||
-            roster.warnings?.length ||
+            incompleteSource(roster) ||
             !chat ||
             chat.lastActivityAt !== r.updated ||
             (chat.lastSaid != null && chat.lastSaid !== r.reply)
@@ -823,7 +846,8 @@ export function start(orca, run = cli) {
       !configured ||
       value.scope !== input?.scope ||
       value.host !== input?.host ||
-      (value.host !== "all" && !hosts.some((h) => h.envId === value.host))
+      (value.host !== "all" && value.host !== filters.host &&
+        !hosts.some((h) => h.envId === value.host))
     )
       throw Error(translate("hostChanged"));
     const write = saveFilters(value);
@@ -1000,7 +1024,8 @@ export function start(orca, run = cli) {
       h.lifetime.abort();
       poll.cancel(h.envId);
       h.at = 0;
-      h.online = false;
+      h.online = undefined;
+      h.error = "";
       h.avatars = {};
       h.avatarHashes = {};
     }
@@ -1022,6 +1047,7 @@ export function start(orca, run = cli) {
     for (const h of hosts) h.lifetime = new AbortController();
     retryDelay = 1000;
     settingsWarning = warning = "";
+    discoveryFailed = false;
     last = 0;
     refresh();
     timer = setInterval(

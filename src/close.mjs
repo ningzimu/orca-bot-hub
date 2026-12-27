@@ -1,4 +1,5 @@
 import { messages } from "./i18n.mjs";
+import { incompleteSource } from "./collect.mjs";
 import {
   cleanupBlocked,
   closeBlocked,
@@ -112,9 +113,7 @@ export async function closeChats(
       if (
         roster?.bot !== botName ||
         !Array.isArray(roster.chats) ||
-        roster.truncated ||
-        roster.nextCursor ||
-        roster.warnings?.length
+        incompleteSource(roster)
       )
         return fail(m.botChanged);
       if (

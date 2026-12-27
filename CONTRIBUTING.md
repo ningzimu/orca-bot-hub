@@ -28,7 +28,7 @@ src/collect.mjs  ──▶  src/model.mjs  ──▶  src/worker.mjs  ◀──�
 | `src/i18n.mjs` | Side-by-side `en` and `zh-CN` message catalog and locale resolution |
 | `panel/index.html` | Self-contained HTML/CSS/JS panel for Inbox, Sessions, and Courtyard with filter-linked 6-tile header counts, keyed DOM reconciliation, and keyboard/a11y handling |
 | `tests/*.test.mjs` | Offline unit & regression suites (`audit`, `close`, `collect`, `hub`, `i18n`, `panel`, `portability`) |
-| `tests/layout.mjs` | Headless Chrome layout regression matrix across 2 languages × 2 themes × 8 widths (32 cases) |
+| `tests/layout.mjs` | Headless Chrome layout regression matrix across 2 languages × 2 themes × 10 widths (40 cases) |
 | `tests/fixtures/demo.mjs` | Frozen synthetic roster and geometric canvas portraits used by `scripts/demo.mjs` |
 | `scripts/demo.mjs` | Generates both English (`docs/cover.webp`, `docs/screenshots/*.webp`) and Simplified Chinese (`docs/zh-CN/cover.webp`, `docs/zh-CN/screenshots/*.webp`) synthetic demo assets in an isolated headless Chrome profile (`--locale en\|zh-CN\|all`, default `all`) |
 | `scripts/smoke-local.mjs` | Manual diagnostic against the local Orca CLI: prints local anonymous counts by default (note: local `orca bot list` still queries paired rosters by default); `--remote` polls paired hosts; `--names` prints host and bot names |
@@ -41,7 +41,7 @@ Run the checks relevant to your change before opening a PR (replace `orca` with 
 # 1. Offline unit and regression suite (required for all PRs)
 npm test
 
-# 2. Bilingual × Light/Dark × 8-width headless Chrome layout suite (required for UI/i18n changes)
+# 2. Bilingual × Light/Dark × 10-width headless Chrome layout suite (required for UI/i18n changes)
 npm run test:layout
 
 # 3. Orca manifest & plugin checks (when Orca CLI is installed)

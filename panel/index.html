@@ -148,6 +148,20 @@
         color: var(--muted);
         font-size: 12px;
       }
+      .cli-help {
+        max-width: 480px;
+        margin: 0 auto;
+        padding: 14px;
+        border: 1px solid var(--line-strong);
+        border-radius: 10px;
+        background: var(--card);
+        font-size: 12px;
+        line-height: 1.55;
+        overflow-wrap: anywhere;
+      }
+      .cli-help p { margin: 6px 0 12px; }
+      .cli-help code { display: block; color: var(--muted); margin-bottom: 8px; }
+      .cli-help button { margin-top: 4px; }
       .interrupted {
         --tone: light-dark(#dc2626, #f87171);
       }
@@ -358,7 +372,7 @@
         font-size: clamp(9px, 2.65cqw, 12px);
       }
       .figure, .figure:hover {
-        --label: calc(1em + 5px);
+        --label: calc(1.4em + 4px);
         --size: min(52px, 100cqh - var(--label) - 5px, 100cqw - 7px);
         display: flex;
         flex-direction: column;
@@ -392,7 +406,7 @@
         height: var(--label);
         padding-inline: clamp(1px, 5cqw, 7px);
         max-width: 100%;
-        line-height: 1.2;
+        line-height: 1.4;
       }
       .tag span, .figure small {
         overflow: hidden;
@@ -449,7 +463,7 @@
         .pawn .tick { width: 13px; height: 13px; }
         .pawn .tag { font-size: clamp(9px, 20cqw, 11px); padding-inline: 1px; }
         .pawn.long .tag {
-          font: 600 clamp(8px, 18cqw, 11px)/1.2 Arial, sans-serif;
+          font: 600 clamp(8px, 18cqw, 11px)/1.4 Arial, sans-serif;
           letter-spacing: -.025em;
         }
       }
@@ -1540,7 +1554,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           const header = `<button class="repo" ${attrs} title="${esc(title)}">${chevron}${folder}${caption(title)}${marks(list)}</button>`;
           if (!open) return header;
           const direct = list.filter(r => !r.worktree).map(leaf).join("");
-          const branches = groupBy(list.filter(r => r.worktree), r => r.workspaceId);
+          const branches = groupBy(list.filter(r => r.worktree), r => r.workspaceKey ?? r.workspaceId);
           return header + branch(direct + [...branches].map(([workspaceId, items]) => {
             const wt = disclosure([device(h), "workspace", workspaceId], true);
             const name = items[0].worktree;
@@ -1929,7 +1943,18 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           .catch(() => toast(ui.filterSaveFailed))
           .finally(() => savingFilters--);
       }
-      const incomplete = () => data.incomplete || data.hosts.some(h => !h.online || h.partial);
+      const incomplete = () => data.incomplete || data.hosts.some(h => h.online === false || h.partial);
+      function cliHelp() {
+        return `<section class="cli-help">
+          <h1>${esc(ui.cliMissing)}</h1>
+          <p>${esc(ui.cliSetup)}</p>
+          <h2>${esc(ui.cliExamples)}</h2>
+          ${esc(ui.windows)}<code>%LOCALAPPDATA%\\Programs\\Orca\\resources\\bin\\orca.exe</code>
+          ${esc(ui.macOS)}<code>/Applications/Orca.app/Contents/Resources/bin/orca</code>
+          ${esc(ui.linux)}<code>~/.local/bin/orca-ide</code>
+          <button id="cli-refresh">${esc(ui.refresh)}</button>
+        </section>`;
+      }
       function emptyState() {
         if (filteringInbox()) return empty(ui.noMatches);
         if (incomplete()) return empty(ui.incomplete);
@@ -1945,6 +1970,13 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         if (data.messages) setLanguage(data.lang, data.messages);
         if (!ui) return;
         updateHosts();
+        // Display only. An unconfirmed saved host has no sessions or actions.
+        const visibleHosts = [...data.hosts];
+        if (data.pendingHost) {
+          const saved = { env: ui.savedHost, envId: data.filters.host, names: [] };
+          visibleHosts.push(saved);
+          hostById.set(saved.envId, saved);
+        }
         if (next?.filters && !savingFilters) {
           const saved = next.filters;
           scope = saved.scope === "bots" ? "bot" : saved.scope === "projects" ? "project" : "all";
@@ -1957,9 +1989,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           );
         const search = $("#find").value.trim().toLowerCase();
         const all = [...data.rows, ...(data.inboxIdle || [])];
-        const compactGarden = mode === COURTYARD && treeFilter !== "idle" && !search;
         // The worker owns host membership. An empty roster is still selectable.
-        const visibleHosts = data.hosts;
         if (!hostById.has(env)) env = "";
         // Count every matching session before a status click or the compact
         // courtyard hides rows. The worker keeps the global status bar totals.
@@ -1973,6 +2003,9 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           );
         const counts = Object.create(null);
         for (const r of matches) counts[r.bucket] = (counts[r.bucket] || 0) + 1;
+        // Compact only when this machine and scope actually contain bots.
+        const compactGarden = mode === COURTYARD && treeFilter !== "idle" && !search &&
+          matches.some(r => r.isBot || r.item);
         const baseRows = matches
           .filter(r => !compactGarden || r.bucket !== "idle" || (r.home && !r.rootOnly))
           .sort(
@@ -2021,20 +2054,22 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
             b.className = mode === tabs[i] ? "on" : "";
             b.setAttribute("aria-pressed", String(mode === tabs[i]));
           });
-        paint(
-          (data.warning ? "<small>" + esc(data.warning) + "</small>" : "") +
-            (!data.hosts.length
-              ? data.warning ? "" : ui.loading
-              : !all.length && !filteringInbox() ? emptyState()
-              : mode === TREE
-                ? sessionTree(visibleHosts.filter(h => !env || device(h) === env))
-              : mode === INBOX
-                ? inbox(all)
-                : garden(
-                        ($("main").clientWidth || window.innerWidth || 380) -
-                          (window.innerWidth > 470 ? 24 : 20),
-                      )),
-        );
+        function content() {
+          if (!all.length && data.cliMissing) return cliHelp();
+          if (data.pendingHost && env === data.filters.host)
+            return empty(data.loading ? ui.loading : ui.incomplete);
+          if (!all.length && data.loading) return empty(ui.loading);
+          if (!data.hosts.length) return data.warning ? "" : ui.loading;
+          if (!all.length && !filteringInbox()) return emptyState();
+          if (mode === TREE)
+            return sessionTree(visibleHosts.filter(h => !env || device(h) === env));
+          if (mode === INBOX) return inbox(all);
+          return garden(
+            ($("main").clientWidth || window.innerWidth || 380) -
+              (window.innerWidth > 470 ? 24 : 20),
+          );
+        }
+        paint((data.warning ? "<small>" + esc(data.warning) + "</small>" : "") + content());
         if (highlighted) highlight(highlighted);
         if (before) guard(before, offsets(), Date.now());
       }
@@ -2188,6 +2223,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
             window.scrollTo(0, 0);
           }
           switch (b.id) {
+            case "cli-refresh":
             case "refresh":
               await request("refresh");
               toast(ui.refreshing);

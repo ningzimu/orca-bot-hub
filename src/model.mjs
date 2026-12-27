@@ -213,6 +213,14 @@ function itemProgress(i, need) {
   };
 }
 
+// Compare Windows paths consistently even when the worker runs on a Unix
+// host. Keep opaque IDs, literal Unix backslashes and launch targets intact.
+function worktreeKey(value) {
+  return typeof value === "string" && /(?:^|::|^folder:)(?:[a-z]:[\\/]|\\\\)/i.test(value)
+    ? value.replaceAll("\\", "/")
+    : value;
+}
+
 export function assemble(
   env,
   ps,
@@ -241,7 +249,9 @@ export function assemble(
   const owned = (row) => !row.hostId?.startsWith("runtime:");
   const worktrees = ps.worktrees.filter(owned);
   const mainPaths = new Set(
-    worktrees.filter((w) => w.isMainWorktree && w.path).map((w) => w.path),
+    worktrees
+      .filter((w) => w.isMainWorktree && w.path)
+      .map((w) => worktreeKey(w.path)),
   );
   const terminals = new Map();
   const handle = (a) =>
@@ -254,10 +264,10 @@ export function assemble(
   }
   for (const w of worktrees) {
     if (w.botHome && w.worktreeId) {
-      homesById.set(w.worktreeId, w);
+      homesById.set(worktreeKey(w.worktreeId), w);
       if (w.bot) botWorkspaces.set(w.bot, w.worktreeId);
     } else if (typeof w.worktreeId === "string" && w.worktreeId.trim()) {
-      projectWorktreeIds.add(w.worktreeId);
+      projectWorktreeIds.add(worktreeKey(w.worktreeId));
     }
     // A workspace dot belongs to one completion, not every tab in the folder.
     const hasTabDot = w.agents?.some(
@@ -298,13 +308,15 @@ export function assemble(
     }
   }
   function add(r) {
+    const workspaceKey = worktreeKey(r.workspaceId);
     rows.push({
       ...r,
+      ...(workspaceKey !== r.workspaceId && { workspaceKey }),
       env,
       envId,
       key: JSON.stringify([
         envId,
-        r.name || r.id,
+        (r.isBot || r.item ? r.name : worktreeKey(r.name)) || r.id,
         r.item ? "item" : "chat",
         r.id,
       ]),
@@ -323,7 +335,7 @@ export function assemble(
       !isBot &&
       a.kind === "chat" &&
       !a.w &&
-      !projectWorktreeIds.has(a.worktreeId);
+      !projectWorktreeIds.has(worktreeKey(a.worktreeId));
     const title = c.home
       ? ""
       : c.title ||
@@ -384,7 +396,7 @@ export function assemble(
       project: w.repo || a.repo || w.displayName || a.workspace,
       projectId: w.repoId,
       worktree:
-        w.workspaceKind === "git" && !w.isMainWorktree && !mainPaths.has(w.path)
+        w.workspaceKind === "git" && !w.isMainWorktree && !mainPaths.has(worktreeKey(w.path))
           ? w.displayName || w.branch
           : undefined,
       path: w.path || a.cwd || "",
@@ -466,7 +478,7 @@ export function assemble(
     if (!id || used.has(id) || names.has(id)) continue;
     // The flat agent list can lead the embedded tabs. Neither a Bot home
     // nor an item link can authorize actions without a matching chat roster.
-    const home = a.w?.botHome ? a.w : homesById.get(a.worktreeId);
+    const home = a.w?.botHome ? a.w : homesById.get(worktreeKey(a.worktreeId));
     const linked = itemOwners.get(id);
     const unverifiedBot = !!(home || linked);
     const name =
@@ -505,12 +517,13 @@ export function assemble(
     } else unmatched.push(w);
   }
   for (const w of unmatched) {
+    const workspace = worktreeKey(w.workspace);
     const pane =
-      w.workspace &&
+      workspace &&
       [...candidates].find(
         (p) =>
-          p.workspaceId === w.workspace ||
-          live.get(p.id)?.w?.worktreeId === w.workspace,
+          (p.workspaceKey ?? p.workspaceId) === workspace ||
+          worktreeKey(live.get(p.id)?.w?.worktreeId) === workspace,
       );
     if (pane) {
       pane.related = true;

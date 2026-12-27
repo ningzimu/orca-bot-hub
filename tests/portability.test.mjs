@@ -97,6 +97,100 @@ test("Linux auto discovery never invokes the screen reader and Windows requires 
   }
 });
 
+test("Windows prefers the active bundle, profile, user and system installs, then PATH", () => {
+  const all = [
+    "D:\\Active\\resources\\bin\\orca.exe",
+    "D:\\Portable\\resources\\bin\\orca.exe",
+    "C:\\Profile\\.orca\\cli\\bin\\orca.exe",
+    "C:\\Data\\Programs\\Orca\\resources\\bin\\orca.exe",
+    "C:\\Data\\Orca\\resources\\bin\\orca.exe",
+    "C:\\Program Files\\Orca\\resources\\bin\\orca.exe",
+    "D:\\Tools\\orca.exe",
+  ];
+  const env = {
+    ORCA_APP_RESOURCES_PATH: "D:\\Active\\resources",
+    USERPROFILE: "C:\\Profile",
+    LocalAppData: "C:\\Data",
+    ProgramFiles: "C:\\Program Files",
+    Path: 'relative;D:\\Active;D:\\Portable;C:\\Data\\Orca;"D:\\Tools"',
+  };
+  const gui = ["D:\\Active\\orca.exe", "D:\\Portable\\orca.exe", "C:\\Data\\Orca\\orca.exe"];
+  const options = (allowed) => ({
+    ...simulated("win32", [...gui, ...allowed], env),
+    execPath: "D:\\Portable\\Orca.exe",
+  });
+  for (const [i, expected] of all.entries())
+    assert.equal(resolveCli("", options(all.slice(i))), expected);
+  assert.equal(resolveCli("", {
+    ...options(all.slice(1)), execPath: "D:\\Portable\\resources\\runtime\\node.exe",
+  }), all[1]);
+  const perUser = "C:\\Demo\\AppData\\Local\\Programs\\Orca\\resources\\bin\\orca.exe";
+  assert.equal(resolveCli("", simulated("win32", [perUser])), perUser);
+  assert.throws(() => resolveCli("", options([])), { code: "cliMissing" });
+  for (const app of gui)
+    assert.throws(() => resolveCli(app, options(all)), { code: "cliPath" });
+  const win = options(all);
+  win.env.ORCA_CLI_COMMAND = all[6];
+  assert.equal(resolveCli(null, win), all[6]);
+  assert.equal(resolveCli(all[2], win), all[2]);
+  win.env.ORCA_CLI_COMMAND = gui[1];
+  assert.throws(() => resolveCli("", win), { code: "cliPath" });
+  assert.throws(() => resolveCli("", {
+    ...options(all), env: {}, check: () => "C:\\Data\\Orca\\Orca.exe",
+  }), { code: "cliMissing" });
+});
+
+test("manual paths expand only home and Windows variables and fail closed", () => {
+  const file = "C:\\Demo\\Tools & Apps\\orca.exe";
+  const win = simulated("win32", [file], {
+    USERPROFILE: "C:\\Demo",
+    ORCA_CLI_COMMAND: file,
+  });
+  for (const path of [
+    '  "%userprofile%\\Tools & Apps\\orca.exe" ',
+    " '~\\Tools & Apps\\orca.exe' ",
+    " ~/Tools & Apps/orca.exe ",
+    ' "C:\\Demo\\Tools & Apps\\orca.exe" ',
+  ]) assert.equal(resolveCli(path, win), file);
+  for (const path of [
+    '"%USERPROFILE%\\orca.CMD"',
+    "'~\\orca.bat'",
+    "C:\\demo\\orca.exe --json",
+  ]) assert.throws(() => resolveCli(path, win), { code: "cliWindows" });
+  for (const path of [
+    "%UNKNOWN%\\orca.exe",
+    "\\orca.exe",
+    "C:orca.exe",
+    '""',
+    "$(command)\\orca.exe",
+    "C:\\missing\\orca.exe",
+  ]) assert.throws(() => resolveCli(path, win), { code: "cliPath" });
+  const linux = simulated("linux", ["/demo/My Apps/orca-ide"]);
+  assert.equal(resolveCli("  '~/My Apps/orca-ide'  ", linux), "/demo/My Apps/orca-ide");
+});
+
+test("Linux finds a user-local IDE outside PATH and excludes screen reader aliases", () => {
+  const ide = "/demo/.local/bin/orca-ide";
+  const linux = simulated("linux", [ide, "/usr/bin/orca", "/bin/orca"]);
+  assert.equal(resolveCli("", linux), ide);
+  for (const reader of ["/usr/bin/orca", "/bin/orca"]) {
+    assert.throws(() => resolveCli(reader, linux), { code: "cliPath" });
+    assert.throws(() => resolveCli("", { ...linux, check: () => reader }),
+      { code: "cliMissing" });
+  }
+});
+
+test("one UTF-8 BOM is accepted for normal output and nonzero close receipts", async () => {
+  const result = { chats: [{ chatId: "demo", status: "refused" }] };
+  const stdout = "\uFEFF" + JSON.stringify({ ok: true, result });
+  const run = cli(process.execPath, async (_, args) => {
+    if (args[2] === "close") throw Object.assign(Error(), { code: 1, stdout });
+    return { stdout };
+  });
+  assert.deepEqual(await run("local", ["bot", "chats"]), result);
+  assert.deepEqual(await run("local", ["bot", "chats", "close", "demo"]), result);
+});
+
 test("wrong programs and invalid JSON return safe error categories", async () => {
   for (const [stdout, code] of [
     ["private host and stderr", "cliJson"],

@@ -17,6 +17,7 @@ function fixture({
   count = 1,
   reply,
   roster,
+  flags,
   version = "1.4.321",
 } = {}) {
   const env = remote ? "node-a" : "local",
@@ -41,7 +42,7 @@ function fixture({
     }
     if (args[2] === "--bot=" + bot) {
       reads.push(args);
-      return response({ bot, chats: roster ?? rows });
+      return response({ bot, chats: roster ?? rows, ...flags });
     }
     assert.equal(options.env.ORCA_ENVIRONMENT, undefined);
     assert.equal(options.env.ORCA_PAIRING_CODE, undefined);
@@ -88,6 +89,16 @@ test("local close omits environment, paired close uses the saved id, aliases ded
       ],
     ]);
     assert.deepEqual(f.refreshes, [f.host.envId]);
+  }
+});
+
+test("a partial fresh roster blocks both single close and batch cleanup", async () => {
+  for (const flags of [{ partial: true }, { truncated: true }, { nextCursor: "more" }, { warnings: ["gap"] }]) {
+    for (const days of [undefined, 3]) {
+      const f = fixture({ flags });
+      assert.equal((await f.close({ days })).ok, false);
+      assert.equal(f.writes.length, 0);
+    }
   }
 });
 

@@ -16,6 +16,7 @@ const pairs = {
   views: ["Bot Hub views", "工作台视图"],
   filterHost: ["Filter by machine", "按机器筛选"],
   allHosts: ["All hosts", "全部机器"],
+  savedHost: ["Saved machine", "已选机器"],
   search: ["Search…", "搜索…"],
   searchLabel: ["Search sessions", "搜索会话"],
   stats: ["Matching sessions, filter by status", "当前范围统计，按状态筛选"],
@@ -170,13 +171,21 @@ const pairs = {
     "请将 Orca CLI 路径设为可执行文件的绝对路径",
   ],
   cliWindows: [
-    "Select the native orca.exe, not a batch script.",
-    "请选择原生 orca.exe，不支持批处理脚本",
+    "Select the native CLI executable in the bin folder. Batch scripts are unsupported.",
+    "请选择 bin 目录下的原生 orca.exe，不支持批处理脚本",
   ],
   cliMissing: [
-    "Orca CLI not found. Check the executable path.",
-    "找不到 Orca CLI，请检查路径",
+    "Orca CLI not found",
+    "未检测到 Orca CLI",
   ],
+  cliSetup: [
+    "Open Settings → Plugins → Bot Hub for Orca. Set Orca CLI executable (orcaCliPath) to the CLI path, then save and refresh.",
+    "前往 Settings → Plugins → Bot Hub for Orca，在 Orca CLI executable（orcaCliPath）中填入 CLI 路径，保存后刷新。",
+  ],
+  cliExamples: ["Example paths", "示例路径"],
+  windows: ["Windows", "Windows"],
+  macOS: ["macOS", "macOS"],
+  linux: ["Linux", "Linux"],
   cliDenied: [
     "Permission denied. Check CLI execute permissions.",
     "CLI 执行权限不足，请检查文件权限",
@@ -291,7 +300,8 @@ const pairs = {
     "收件箱状态读取失败，暂仅本次有效",
   ],
   partial: ["Incomplete results", "部分采集失败"],
-  discoveryFailed: [
+  discoveryFailed: ["Machine discovery failed.", "机器发现失败"],
+  discoveryCached: [
     "Machine discovery failed. Keeping the last list.",
     "机器发现失败，保留上次列表",
   ],

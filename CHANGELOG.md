@@ -4,6 +4,14 @@ All notable changes to **Bot Hub for Orca** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.4] - 2026-12-27
+
+### Fixed
+- Bot Hub now checks bundled and common Windows install locations for the CLI and finds user-local Linux installs. It accepts quoted paths, home directory shortcuts, Windows environment variables and CLI output with a UTF-8 byte order mark.
+- A slow first refresh shows a connection message. If the local CLI is missing, all three views show where to set its path, with examples and a refresh button. Discovery warnings only mention a previous list when one exists.
+- Idle projects appear on the Courtyard lawn when no bots are in view or the Projects filter is selected. Labels have more vertical room in narrow sidebars.
+- Windows paths with different slash styles now match the same worktree. Incomplete machine lists preserve the selected machine, and incomplete chat lists keep affected sessions read-only until verified.
+
 ## [0.1.3] - 2026-12-27
 
 ### Fixed

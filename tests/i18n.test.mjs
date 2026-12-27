@@ -117,6 +117,38 @@ function panel(lang) {
 }
 
 for (const lang of ["en", "zh-CN"])
+  test("CLI help and loading override empty filters in all three views in " + lang, async () => {
+    const { run, model, requests, get } = panel(lang);
+    await flush();
+    const m = messages[lang];
+    model.rows = model.inboxIdle = [];
+    model.hosts = [{ env: "local", names: [] }];
+    model.filters = { scope: "projects", host: "local" };
+    for (const mode of [3, 4, 0]) {
+      model.loading = true;
+      model.cliMissing = false;
+      run("mode=" + mode + ";render(model)");
+      assert.ok(get("main").innerHTML.includes(m.loading));
+      assert.ok(!get("main").innerHTML.includes(m.incomplete));
+      model.loading = false;
+      model.cliMissing = true;
+      run("render(model)");
+      const html = get("main").innerHTML;
+      for (const text of [
+        m.cliMissing, "Settings → Plugins → Bot Hub for Orca", "orcaCliPath",
+        "resources\\bin\\orca.exe", "Orca.app", "~/.local/bin/orca-ide", m.refresh,
+      ]) assert.ok(html.includes(text), text);
+      assert.ok(!html.includes(m.incomplete) && !html.includes(m.noMatch));
+      await run('document.onclick({target:{closest:s=>s.startsWith("button,")?{id:"cli-refresh",dataset:{},closest:()=>null}:null}})');
+      assert.equal(requests.at(-1)[0], "refresh");
+    }
+    model.inboxIdle = [{ key: "cached", name: "Demo", bucket: "idle", env: "local", offline: true }];
+    run("render(model)");
+    assert.doesNotMatch(get("main").innerHTML, /cli-help/);
+    assert.match(get("main").innerHTML, /data-pawn/);
+  });
+
+for (const lang of ["en", "zh-CN"])
   test(
     "real panel renders " + lang + " views, overlays, times and empty states",
     async () => {

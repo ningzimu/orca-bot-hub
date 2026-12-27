@@ -200,6 +200,109 @@ test("P0-3 invalid discovery is atomic, preserves the old machine and later reco
   assert.equal(f.rpc.state().warning, "");
 });
 
+test("incomplete discovery cannot replace machines or widen a saved scope", async (t) => {
+  const choice = { scope: "projects", host: "one" };
+  const f = setup(t, {
+    discovery: remote("one"),
+    db: new Map([["filters.v1", choice]]),
+  });
+  await flush();
+  for (const flag of [
+    { partial: true }, { truncated: true }, { nextCursor: "more" }, { warnings: ["gap"] },
+  ]) {
+    f.discovery = { ...remote("other"), ...flag };
+    await f.refresh();
+    const state = f.rpc.state();
+    assert.ok(state.incomplete);
+    assert.equal(state.warning, messages["zh-CN"].discoveryCached);
+    assert.deepEqual(state.filters, choice);
+    assert.deepEqual(f.db.get("filters.v1"), choice);
+    assert.equal(f.row("chat1", "node-a").envId, "one");
+    assert.ok(!f.calls.some(({ id }) => id === "other"));
+  }
+  f.discovery = { environments: [] };
+  await f.refresh();
+  assert.deepEqual(f.rpc.state().filters, { ...choice, host: "all" });
+  assert.equal(f.rpc.state().warning, "");
+});
+
+test("cold truncated discovery keeps the saved machine inert during scope changes", async (t) => {
+  const choice = { scope: "bots", host: "paired" };
+  const f = setup(t, {
+    discovery: { ...remote("other"), truncated: true },
+    db: new Map([["filters.v1", choice]]),
+  });
+  await flush();
+  assert.equal(f.rpc.state().pendingHost, true);
+  assert.deepEqual(f.rpc.state().filters, choice);
+  const updated = { ...choice, scope: "projects" };
+  await f.rpc["filters.set"](updated);
+  assert.deepEqual(f.db.get("filters.v1"), updated);
+  assert.ok(!f.calls.some(({ id }) => id && id !== "local"));
+  f.discovery = remote("paired");
+  await f.refresh();
+  assert.equal(f.rpc.state().pendingHost, false);
+  assert.deepEqual(f.rpc.state().filters, updated);
+  assert.equal(f.row("chat1", "node-a").envId, "paired");
+});
+
+test("cold discovery failure never claims a cached list and CLI recovery clears the hint", async (t) => {
+  for (const language of ["en", "zh-CN"]) {
+    const f = setup(t, {
+      readSettings: () => ({ language }),
+      discovery: { ...remote("other"), partial: true },
+      intercept() { throw Object.assign(Error(), { code: "cliMissing" }); },
+    });
+    await flush();
+    const state = f.rpc.state();
+    assert.equal(state.cliMissing, true);
+    assert.equal(state.loading, false);
+    assert.equal(state.hosts.length, 1);
+    assert.equal(state.rows.length, 0);
+    assert.ok(state.warning.includes(messages[language].discoveryFailed));
+    assert.doesNotMatch(state.warning, /keeping|previous|last list|保留上次/i);
+    f.intercept = null;
+    f.discovery = { environments: [] };
+    await f.refresh();
+    assert.equal(f.rpc.state().cliMissing, false);
+    assert.equal(f.rpc.state().warning, "");
+    assert.ok(f.row());
+  }
+});
+
+test("the 900 ms merge deadline never reports a pending first poll as offline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const pending = Promise.withResolvers();
+  const f = setup(t, { intercept: () => pending.promise });
+  await flush();
+  t.mock.timers.tick(901);
+  await flush();
+  const state = f.posts.at(-1);
+  assert.equal(state.loading, true);
+  assert.equal(state.incomplete, false);
+  assert.equal(state.warning, "");
+  assert.ok(!f.hostCalls.at(-1)[1].text.includes(messages["zh-CN"].barOffline));
+  pending.resolve(empty());
+  await flush();
+  assert.equal(f.rpc.state().loading, false);
+  assert.equal(f.rpc.state().incomplete, false);
+});
+
+test("late discovery publishes a terminal state after an empty local poll", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const pending = Promise.withResolvers();
+  const f = setup(t, { intercept: empty, discover: () => pending.promise });
+  await flush();
+  t.mock.timers.tick(901);
+  await flush();
+  assert.equal(f.posts.at(-1).loading, true);
+  pending.resolve({ environments: [], truncated: true });
+  await flush();
+  assert.equal(f.posts.at(-1).loading, false);
+  assert.equal(f.posts.at(-1).warning, messages["zh-CN"].discoveryFailed);
+  assert.equal(f.rpc.state().incomplete, true);
+});
+
 test("F1 old snooze/done actions cannot hide a new turn or same-turn hand-raise", async (t) => {
   const f = setup(t, { chats: [{ ...side, state: "working" }] });
   await flush();
@@ -1222,7 +1325,7 @@ test("P1-02 incomplete directory or any partial chat roster blocks only unverifi
     return base.call(f, id, args);
   };
   await flush();
-  for (const flag of [{ truncated: true }, { warnings: ["partial"] }, { nextCursor: "more" }]) {
+  for (const flag of [{ partial: true }, { truncated: true }, { warnings: ["partial"] }, { nextCursor: "more" }]) {
     for ([directory, chats] of [[flag, {}], [{}, flag]]) {
       await f.refresh();
       await assertUnverified(f);
@@ -1233,6 +1336,53 @@ test("P1-02 incomplete directory or any partial chat roster blocks only unverifi
   await f.refresh();
   const row = f.row("demo");
   assert.ok(f.rpc.state().incomplete && !row.ownershipUnknown && row.canSend);
+  await f.rpc.act({ ...row, op: "retry" });
+  assert.equal(agentSends(f).length, 1);
+});
+
+test("partial chat and directory snapshots preserve prior data and lock operations until recovery", async (t) => {
+  const f = setup(t);
+  await flush();
+  const before = f.row();
+  await f.rpc.act({ ...before, op: "pin", value: true });
+  for (const [source, value] of [
+    ["chats", { chats: [{ ...side, lastSaid: "incomplete", state: "working" }] }],
+    ["chats", { chats: [] }],
+    ["list", { bots: [] }],
+  ]) {
+    f.intercept = (_, args) =>
+      args[0] === "bot" && args[1] === source ? { ...value, partial: true } : undefined;
+    await f.refresh();
+    assert.ok(f.rpc.state().incomplete);
+    assert.equal(f.rpc.state().rows.length, 1);
+    const row = f.row();
+    assert.ok(row.stale && row.pinned);
+    assert.equal(row.bucket, before.bucket);
+    assert.equal(row.reply, before.reply);
+    await assertReadOnly(f, row);
+  }
+  f.intercept = null;
+  await f.refresh();
+  assert.ok(f.row().pinned && !f.row().offline && f.row().canSend);
+  assert.equal(f.rpc.state().incomplete, false);
+});
+
+test("a partial retry preflight cannot send to a previously verified chat", async (t) => {
+  const f = coldBot(t);
+  f.fault = null;
+  await flush();
+  const row = f.row("demo");
+  assert.ok(row.canSend && row.bucket === "interrupted");
+  const base = f.intercept;
+  for (const source of ["agent", "bot"]) {
+    f.intercept = (id, args) => ({
+      ...base.call(f, id, args),
+      partial: args[0] === source,
+    });
+    await assert.rejects(f.rpc.act({ ...row, op: "retry" }));
+    assert.equal(agentSends(f).length, 0);
+  }
+  f.intercept = base;
   await f.rpc.act({ ...row, op: "retry" });
   assert.equal(agentSends(f).length, 1);
 });

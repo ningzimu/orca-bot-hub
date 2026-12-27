@@ -1013,6 +1013,47 @@ test("A12 Escape and local machine selection invalidate a pending paired focus t
   assert.ok(run("sent[0].ticket===sent[1].ticket && sent[2].ticket===sent[3].ticket && sent[1].ticket!==sent[2].ticket"));
 });
 
+test("the lawn shows idle projects without bots in scope and keeps a mixed garden compact", () => {
+  const { run, html } = inboxContext();
+  run('mode=COURTYARD;model.hosts[0].names=[];model.rows=[];model.inboxIdle=[0,1].map(i=>({key:"p"+i,name:"Repo"+i,title:"Project"+i,env:"local",bucket:"idle"}));render(model)');
+  const ready = (n) => {
+    assert.equal(run("rows.length"), n);
+    assert.equal((html().match(/data-pawn=/g) || []).length, n);
+    assert.ok(html().includes(messages["zh-CN"].lawn + "<b>" + n + "</b>"));
+    assert.doesNotMatch(html(), /garden-empty/);
+  };
+  ready(2);
+  assert.match(html(), /Project0/);
+  run('model.hosts.push({env:"other",names:["Demo"],online:true});model.rows.push({env:"other",isBot:true,home:true,bucket:"idle",key:"bot",name:"Demo"});render(model)');
+  ready(1);
+  assert.doesNotMatch(html(), /Project0/);
+  assert.match(run("$('#summary').innerHTML"), /空闲 · 3/);
+  run('env="local";render()');
+  ready(2);
+  run('env="";scope="project";render()');
+  ready(2);
+  run('scope="all";treeFilter="idle";render()');
+  ready(3);
+  run('treeFilter="";$("#find").value="Project1";render()');
+  ready(1);
+  assert.match(html(), /Project1/);
+});
+
+test("a saved host awaiting discovery never exposes local sessions or batch actions", () => {
+  const { run, html } = inboxContext();
+  run('model.filters={scope:"all",host:"paired"};model.pendingHost=true;render(model)');
+  for (const mode of [3, 4, 0]) {
+    run("mode=" + mode + ";render()");
+    assert.equal(run("env"), "paired");
+    assert.equal(run("rows.length"), 0);
+    assert.equal(run("$('#machines').value"), "paired");
+    assert.doesNotMatch(html(), /title0|readZone|retryZone|clearViewed/);
+    assert.ok(html().includes(messages["zh-CN"].incomplete));
+  }
+  run('model.pendingHost=false;model.filters.host="all";render(model)');
+  assert.ok(run("rows.length") > 0);
+});
+
 test("toolbar counts follow scope, stable host and search, independent of status and page", async () => {
   const { run } = inboxContext();
   run(`

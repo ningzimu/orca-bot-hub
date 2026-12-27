@@ -107,6 +107,7 @@ All three views share one top bar with a machine filter, a scope switch (`All` /
 
 - **Day & night scenes**: Automatically switches between daylight and nighttime forest courtyard artwork to match Orca's light or dark theme.
 - **Four intuitive zones**: **Needs attention** (with one-click **Read all** and **Retry**), **Read** (auto-clears after you move on, or click **Clear**), **Working** (live active bots and project sessions), and **Ready** (idle bots waiting for the next task).
+- **Idle projects** appear in **Ready** when there are no bots in view. Choose **Projects** to see them alongside other project sessions on a machine with bots.
 - **Automatic pagination**: Crowded zones paginate cleanly while keeping zone totals and batch actions accurate across every matching page.
 
 ---
@@ -210,7 +211,7 @@ For the full capability list, local storage lifecycle, network boundaries, and v
 - **Clicking a paired bot's side chat opened the workspace instead of the exact tab—why?**
   Orca cannot always focus a remote sub-tab directly from the local window. Use the bottom preview bar's snippet and 8-character short ID to pick the exact tab in Orca's header.
 - **Bot Hub says it cannot find the Orca CLI**
-  Make sure Orca Desktop is installed, or set **Orca CLI executable** in plugin settings to the full path of your Orca CLI (`orca-ide` or `~/.orca/cli/bin/orca` on Linux; native `orca.exe` on Windows).
+  In **Settings → Plugins → Bot Hub for Orca**, set **Orca CLI executable** (`orcaCliPath`) to the CLI path, save and click **Refresh**. On Windows, look for `resources\bin\orca.exe` inside the Orca installation folder. On Linux, try `~/.local/bin/orca-ide` or `~/.orca/cli/bin/orca`.
 
 ---
 
