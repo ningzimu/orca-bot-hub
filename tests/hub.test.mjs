@@ -565,7 +565,7 @@ test("local avatar loader validates magic bytes, caches by mtime and ignores inv
   const { createAvatarLoader } = await import("../src/collect.mjs");
   const dir = mkdtempSync(join(tmpdir(), "bot-hub-avatar-"));
   try {
-    const load = createAvatarLoader(new AbortController().signal, undefined, { Image: null });
+    const load = createAvatarLoader(new AbortController().signal, undefined, { Image: null, resources: "", execPath: "" });
     const ps = { worktrees: [{ bot: "Atlas", botHome: true, path: dir }] };
     const read = async () => (await load("local", ps, "local", "", {})).avatars.Atlas?.url ?? null;
     assert.equal(await read(), null);

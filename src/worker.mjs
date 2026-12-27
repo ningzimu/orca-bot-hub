@@ -402,6 +402,12 @@ export function start(orca, run = cli) {
     });
     return saving;
   }
+  // Paired bots can use local artwork without permission to read their SSH
+  // portraits. Check the worker's own record for both hashes and image bytes.
+  function canShowAvatar(envId, portrait) {
+    return configured && settings.preferCustomAvatar !== false &&
+      (envId === "local" || settings.fetchRemoteAvatars === true || portrait?.assigned === true);
+  }
   function snapshot() {
     const flags = (r) => {
       const t = triage.get(r.key) || {};
@@ -454,11 +460,8 @@ export function start(orca, run = cli) {
         ({ rows, alerts, avatars, projectImages, lifetime, alias, owners, ...h }) => ({
           ...h,
           error: h.error ? translate(h.error) : "",
-          avatarHashes:
-            settings.preferCustomAvatar === false ||
-            (h.env !== "local" && !settings.fetchRemoteAvatars)
-              ? {}
-              : h.avatarHashes,
+          avatarHashes: Object.fromEntries(Object.entries(h.avatarHashes || {})
+            .filter(([name]) => canShowAvatar(h.envId, avatars?.[name]))),
         }),
       ),
       ...sessionSummary(sessions),
@@ -925,14 +928,9 @@ export function start(orca, run = cli) {
     return { url: host?.projectImages?.get(hash) || "" };
   });
   handle("avatar", ({ envId, name, hash, sheet } = {}) => {
-    if (
-      !configured ||
-      settings.preferCustomAvatar === false ||
-      (envId !== "local" && settings.fetchRemoteAvatars !== true)
-    )
-      return { url: "" };
     const host = hosts.find((h) => h.envId === envId);
     if (!host?.avatars || !Object.hasOwn(host.avatars, name) ||
+        !canShowAvatar(envId, host.avatars[name]) ||
         (hash && host.avatarHashes[name] !== hash)) return { url: "" };
     return avatarReply(host.avatars[name], sheet);
   });

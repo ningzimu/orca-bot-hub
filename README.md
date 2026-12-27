@@ -182,7 +182,7 @@ Adjust these anytime under **Orca Settings → Plugins → Bot Hub for Orca**:
 | **Notify when a top-level bot finishes** (`notifyOnDone`) | `Off` | Send a desktop alert when a top-level bot finishes working (muted while snoozed) |
 | **Include paired machines** (`includeRemoteEnvironments`) | `On` | Aggregate bots and projects from your paired Orca machines |
 | **Paired machine names** (`remoteEnvironmentsFilter`) | *(blank = all)* | Comma-separated machine names (case-sensitive) if you only want to show specific paired hosts |
-| **Show custom bot avatars** (`preferCustomAvatar`) | `On` | Show uploaded images, emoji and Orca mascots with their colors and outfits in all three views |
+| **Show custom bot avatars** (`preferCustomAvatar`) | `On` | Show custom portraits and Orca mascots in all three views. Turn off to use the rounded Bot icon for everyone. |
 | **Fetch avatars over SSH** (`fetchRemoteAvatars`) | `Off` | Opt-in: load custom avatars for paired machines over passwordless SSH (uses each machine's name as the SSH host alias) |
 | **Refresh interval** (`pollIntervalSeconds`) | `5` seconds (`3`–`60`) | How often Bot Hub refreshes in the background |
 | **Orca CLI executable** (`orcaCliPath`) | *(auto-detect)* | Optional absolute path if Orca CLI is installed in a custom location |
@@ -207,9 +207,9 @@ For the full capability list, local storage lifecycle, network boundaries, and v
 - **Why don't I see a machine dropdown?**
   It hides automatically when only your local machine is connected. Once you pair another machine in Orca, it appears automatically.
 - **Where do avatars come from?**
-  Bot Hub reads uploaded pictures and emoji from each bot and uses the artwork in your local Orca installation for mascots. If an image is unavailable, you’ll see the default icon. If an outfit is unavailable, you’ll see the plain mascot.
-- **Why do remote bots show geometric icons instead of custom avatars?**
-  **Fetch avatars over SSH** is off by default for privacy. Turn it on in plugin settings and make sure the paired machine has Python 3 and accepts `ssh <machine-name>` without a prompt.
+  Your uploaded pictures, emoji and chosen mascots take priority. If a portrait is missing or unavailable, Bot Hub picks one of Orca’s 19 current mascots and a soft background color. The same bot on the same machine keeps its look across refreshes and restarts. Without local artwork, you’ll see the rounded Bot icon.
+- **Why does a paired bot show a mascot instead of its own picture?**
+  Bot Hub can show a locally assigned mascot without SSH. To see the paired bot’s own picture, enable **Fetch avatars over SSH** in plugin settings and make sure the paired machine has Python 3 and accepts `ssh <machine-name>` without a prompt.
 - **Why does "Close side chat" ask me to upgrade?**
   Closing side chats requires **Orca `1.4.321+`** on both your local machine and the target paired machine. All other features continue working on older versions.
 - **Clicking a paired bot's side chat opened the workspace instead of the exact tab—why?**

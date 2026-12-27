@@ -220,6 +220,27 @@ test("the fallback Bot artwork fills a rounded tile without external assets", ()
   assert.doesNotMatch(svg, /<(?:image|script|foreignObject)\b|href=|url\((?!#)/i);
 });
 
+test("all three views share the assigned portrait and revert to the rounded Bot icon when disabled or unavailable", () => {
+  const { run, html } = inboxContext();
+  run(`
+    model.rows = [{...model.rows[0], home:true}];
+    model.hosts[0].avatarHashes = { N0: "choice" };
+    cachePortrait("choice", { color:"#c5dfb5", assigned:true, url:"data:image/webp;base64,AAAA" });
+  `);
+  for (const view of ["INBOX", "TREE", "COURTYARD"]) {
+    run("mode=" + view + ";model.preferCustomAvatar=true;render(model)");
+    assert.match(html(), /#c5dfb5.*data:image\/webp;base64,AAAA/s);
+    run("model.preferCustomAvatar=false;render(model)");
+    assert.match(html(), /src="\.\/assets\/bot\.svg"/);
+    assert.doesNotMatch(html(), /data:image\/webp/);
+  }
+  run("model.hosts[0].avatarHashes={};model.preferCustomAvatar=true");
+  for (const view of ["INBOX", "TREE", "COURTYARD"]) {
+    run("mode=" + view + ";render(model)");
+    assert.match(html(), /src="\.\/assets\/bot\.svg"/);
+  }
+});
+
 test("all views escape emoji text and refuse arbitrary CSS colors and external portrait URLs", () => {
   const { run, html } = inboxContext();
   run(`

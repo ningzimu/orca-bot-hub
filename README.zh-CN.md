@@ -182,7 +182,7 @@ orca plugin uninstall ningzimu.bot-hub
 | **Notify when a top-level bot finishes**（`notifyOnDone`） | 关闭 | 顶层 Bot 完成工作时弹桌面通知（暂缓期间自动静音） |
 | **Include paired machines**（`includeRemoteEnvironments`） | 开启 | 聚合已配对机器上的 Bot 与项目 |
 | **Paired machine names**（`remoteEnvironmentsFilter`） | 留空（全部） | 只看指定几台配对机器时填写机器名（英文逗号分隔、区分大小写） |
-| **Show custom bot avatars**（`preferCustomAvatar`） | 开启 | 三个视图都显示上传图片、Emoji 和 Orca 吉祥物，保留吉祥物的底色与装扮 |
+| **Show custom bot avatars**（`preferCustomAvatar`） | 开启 | 三个视图都显示自定义头像和 Orca 吉祥物。关闭后统一显示圆角机器人图标。 |
 | **Fetch avatars over SSH**（`fetchRemoteAvatars`） | 关闭 | 可选开关：开启后通过免密 SSH 拉取配对机器的自定义头像（以机器名作为 SSH 别名） |
 | **Refresh interval**（`pollIntervalSeconds`） | `5` 秒（`3`–`60`） | 后台自动刷新间隔，配对机器多时可适当调大 |
 | **Orca CLI executable**（`orcaCliPath`） | 自动探测 | 自定义 Orca CLI 绝对路径（一般无需填写） |
@@ -207,9 +207,9 @@ orca plugin uninstall ningzimu.bot-hub
 - **为什么看不到「全部机器」下拉框？**
   正常设计：只有本机时会自动隐藏，配对其他机器后自动出现。
 - **头像从哪里来？**
-  Bot Hub 读取每个 Bot 的上传图片和 Emoji，吉祥物原画与装扮取自本机安装的 Orca。找不到原画时显示默认图标，缺少装扮时仍显示吉祥物。
-- **为什么远端机器上的 Bot 显示的是几何图标，而不是自定义头像？**
-  出于默认隐私安全，**Fetch avatars over SSH** 默认关闭。到插件设置里打开该开关，并确保对方机器已安装 Python 3，且本机执行 `ssh <机器名>` 无需交互确认。
+  优先显示你上传的图片、Emoji 或选好的吉祥物与装扮。没有设置头像或暂时取不到时，Bot Hub 会从 Orca 当前可选的 19 款吉祥物里随机分配一款，配上柔和的底色。同一台机器上的同一个 Bot 刷新、重启后都保持原样。找不到本机原画时显示圆角机器人图标。
+- **为什么远端 Bot 显示吉祥物，和它自己的头像不同？**
+  默认使用本机 Orca 的吉祥物，无需 SSH。要显示远端 Bot 自己的头像，可在插件设置中开启 **Fetch avatars over SSH**，并确保对方机器已安装 Python 3，且本机执行 `ssh <机器名>` 无需交互确认。
 - **为什么点「关闭旁聊」提示需要升级？**
   关闭旁聊功能依赖 Orca **`1.4.321+`** 新增的能力，需要本机与目标配对机都升级到 `1.4.321` 或更高版本；其他功能不受影响。
 - **点击配对机器的旁聊时，打开了工作区但没自动切到对应子标签？**

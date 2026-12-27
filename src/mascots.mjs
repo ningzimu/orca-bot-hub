@@ -2,12 +2,28 @@ import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
-// Only recognize Orca's bitmap catalog. S2 is retired but still readable.
-const ids = new Set("A1 B1 D1 E1 F1 G1 H1 H2 I1 J1 K2 L2 M1 N1 O1 P3 Q1 R3 S2 T1".split(" "));
+// S2 is retired but still readable when explicitly selected.
+const active = "A1 B1 D1 E1 F1 G1 H1 H2 I1 J1 K2 L2 M1 N1 O1 P3 Q1 R3 T1".split(" ");
+const ids = new Set([...active, "S2"]);
+// Soft swatches from Orca's avatar picker.
+const colors = ["#b3dbf4", "#c9b8e8", "#f4c4cf", "#f8cfa8", "#f6e3a1", "#c5dfb5", "#b5e3d8"];
 const maxAsset = 512 * 1024;
 
 export function digest(value) {
   return createHash("sha256").update(value).digest("hex").slice(0, 24);
+}
+
+// The choice depends only on identity. A damaged or incomplete catalog
+// falls through to the next available face in the same fixed order.
+export function assignedMascot(presets, envId, identity) {
+  const seed = parseInt(digest(JSON.stringify([envId, identity])).slice(0, 8), 16);
+  const avatarColor = colors[Math.floor(seed / active.length) % colors.length];
+  for (let i = 0; i < active.length; i++) {
+    const id = active[(seed + i) % active.length];
+    const face = presets({ avatar: "mascot:" + id, avatarColor });
+    if (face?.url) return { ...face, assigned: true };
+  }
+  return null;
 }
 
 function read(dir, name, limit) {

@@ -16,7 +16,7 @@ function sandbox(t) {
 function loader(t, options, execute) {
   const stop = new AbortController();
   t.after(() => stop.abort());
-  return createAvatarLoader(stop.signal, execute, options);
+  return createAvatarLoader(stop.signal, execute, { resources: "", execPath: "", ...options });
 }
 function home(path, bot = "Atlas") {
   return { botHome: true, path, bot };
@@ -234,10 +234,89 @@ test("bot.json controls uploads, raw emoji, presets and explicit reset even if a
   assert.equal(mascot.color, "#b3dbf4");
   assert.equal(mascot.url, dataUrl(webp("base")));
   assert.ok(mascot.small && mascot.large);
-  for (const avatar of [null, undefined, "upload:", "mascot:unknown"])
-    assert.equal(await read({ avatar }), undefined);
+  for (const avatar of [null, undefined, "upload:", "mascot:unknown"]) {
+    const assigned = await read({ avatar });
+    assert.equal(assigned.url, dataUrl(webp("base")));
+    assert.ok(!assigned.small && !assigned.large);
+  }
   writeFileSync(join(dir, "bot.json"), "broken");
-  assert.equal((await local(load, home(dir))).avatars.Atlas, undefined);
+  assert.equal((await local(load, home(dir))).avatars.Atlas.url, dataUrl(webp("base")));
+});
+
+const active = "A1 B1 D1 E1 F1 G1 H1 H2 I1 J1 K2 L2 M1 N1 O1 P3 Q1 R3 T1".split(" ");
+const colors = ["#b3dbf4", "#c9b8e8", "#f4c4cf", "#f8cfa8", "#f6e3a1", "#c5dfb5", "#b5e3d8"];
+
+function syntheticCatalog(root, ids = [...active, "S2"]) {
+  const dir = bundle(root);
+  const files = Object.fromEntries(ids.map(id => ["../bot-mascots/" + id + ".webp", dataUrl(webp(id))]));
+  writeFileSync(join(dir, "BotAvatar-demo.js"), "const faces=" + JSON.stringify(files));
+}
+
+test("default portraits are stable by host and Bot ID, even without a Home or SSH", async t => {
+  const resources = sandbox(t);
+  syntheticCatalog(resources);
+  let ssh = 0;
+  const make = () => loader(t, { resources }, async () => { ssh++; return { stdout: "" }; });
+  const load = make();
+  const read = (loader, bots, envId = "paired") =>
+    loader("node", {}, envId, "node", {}, Infinity, bots);
+  const bots = Array.from({ length: 512 }, (_, i) => ({ id: "i" + i, name: "B" + i }));
+  const first = await read(load, bots);
+  assert.equal(Object.keys(first.avatars).length, bots.length);
+  assert.deepEqual(new Set(Object.values(first.avatars).map(p => p.url)),
+    new Set(active.map(id => dataUrl(webp(id)))));
+  assert.deepEqual(new Set(Object.values(first.avatars).map(p => p.color)), new Set(colors));
+  assert.deepEqual(await read(load, bots.toReversed()), first);
+  assert.deepEqual(await read(make(), bots), first);
+  const renamed = await read(load, [{ ...bots[0], name: "Changed" }]);
+  assert.equal(renamed.avatarHashes.Changed, first.avatarHashes.B0);
+  const second = await read(load, bots, "another");
+  assert.notDeepEqual(second.avatarHashes, first.avatarHashes);
+  const legacy = await read(load, [{ name: "B0" }], "legacy");
+  assert.equal(legacy.avatarHashes.B0, (await read(make(), [{ name: "B0" }], "legacy")).avatarHashes.B0);
+  assert.equal(ssh, 0);
+});
+
+test("SSH-off never uses cached remote uploads and explicit choices override automatic portraits", async t => {
+  const resources = sandbox(t);
+  syntheticCatalog(resources);
+  let ssh = 0;
+  const load = loader(t, { resources }, async () => {
+    ssh++;
+    return { stdout: JSON.stringify({ avatar: "🌱" }) };
+  });
+  const ps = { worktrees: [home(resources)] };
+  const read = (settings, alias = "node") => load("node", ps, "remote", alias, settings);
+  const first = await read({});
+  assert.ok(first.avatars.Atlas.url);
+  assert.deepEqual(await read({ fetchRemoteAvatars: true }, ""), first);
+  assert.equal(ssh, 0);
+  await read({ fetchRemoteAvatars: true });
+  await flush();
+  assert.equal((await read({ fetchRemoteAvatars: true })).avatars.Atlas.emoji, "🌱");
+  assert.deepEqual(await read({}), first);
+  const disabled = await read({ preferCustomAvatar: false, fetchRemoteAvatars: true });
+  assert.deepEqual(Object.keys(disabled.avatarHashes), []);
+  assert.equal(ssh, 1);
+  config(resources, { avatar: "mascot:S2", avatarColor: "#123456" });
+  const manual = (await local(load, home(resources))).avatars.Atlas;
+  assert.equal(manual.url, dataUrl(webp("S2")));
+  assert.equal(manual.color, "#123456");
+});
+
+test("no active artwork or disabled portrait setting leaves the rounded SVG fallback", async t => {
+  const root = sandbox(t);
+  syntheticCatalog(root, ["S2"]);
+  for (const resources of [join(root, "absent"), root]) {
+    const load = loader(t, { resources });
+    assert.equal((await local(load, home(root))).avatars.Atlas, undefined);
+  }
+  const dir = sandbox(t);
+  syntheticCatalog(dir);
+  const load = loader(t, { resources: dir });
+  assert.ok((await local(load, home(dir))).avatars.Atlas.url);
+  const off = await load("local", { worktrees: [home(dir)] }, "local", "", { preferCustomAvatar: false });
+  assert.equal(off.avatars.Atlas, undefined);
 });
 
 test("missing or malformed assets keep a colored fallback for all 20 mascot IDs", t => {

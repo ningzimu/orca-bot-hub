@@ -4,7 +4,7 @@ import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { createPresets, digest } from "./mascots.mjs";
+import { assignedMascot, createPresets, digest } from "./mascots.mjs";
 
 const exec = promisify(execFile);
 const names = ["avatar.png", "avatar.jpg", "avatar.jpeg", "avatar.webp"];
@@ -266,6 +266,7 @@ export function createAvatarLoader(signal, execute = exec, options = {}) {
   const thumbnail = thumbnails(options);
   const localCache = new Map();
   const remoteCache = new Map();
+  const defaults = new Map();
   const inFlight = new Map();
   const hosts = new Map();
   let local = new AbortController();
@@ -387,23 +388,25 @@ export function createAvatarLoader(signal, execute = exec, options = {}) {
     }
   }
 
-  async function loadAvatars(env, ps, envId, alias, settings, budget = Infinity) {
+  async function loadAvatars(env, ps, envId, alias, settings, budget = Infinity, bots = []) {
     const avatars = Object.create(null);
     const avatarHashes = Object.create(null);
     const result = { avatars, avatarHashes };
     if (signal.aborted || settings.preferCustomAvatar === false ||
-        (env !== "local" && (settings.fetchRemoteAvatars !== true ||
-          !alias || !envId || envId === "local"))) return result;
+        (env !== "local" && (!envId || envId === "local"))) return result;
+    // Paired bots need no SSH or Home path for locally assigned artwork.
+    const identities = new Map(bots.map(b => [b.name, b.id]));
     const records = new Map(), keys = new Set();
     const token = local.signal;
     for (const w of ps?.worktrees || []) {
-      if (w.hostId?.startsWith("runtime:") || !w.botHome || !w.bot ||
-          !w.path || typeof w.path !== "string") continue;
-      const key = JSON.stringify([envId, w.bot, w.path]);
+      if (w.hostId?.startsWith("runtime:") || !w.botHome || !w.bot) continue;
+      if (!identities.get(w.bot)) identities.set(w.bot, w.botId);
+      if (!w.path || typeof w.path !== "string") continue;
+      const key = JSON.stringify([envId, w.bot, w.path, identities.get(w.bot)]);
       keys.add(key);
       if (env === "local") {
         try { records.set(w.bot, readLocal(key, w.path)); } catch { localCache.delete(key); }
-      } else {
+      } else if (settings.fetchRemoteAvatars === true && alias) {
         const cached = remoteCache.get(key);
         if (cached) records.set(w.bot, cached);
         if (!cached || Date.now() - cached.at >= remoteTTL)
@@ -423,14 +426,27 @@ export function createAvatarLoader(signal, execute = exec, options = {}) {
       }
       if (token.aborted) return result;
     }
-    for (const [name, record] of records) {
-      if (!record.entry) continue;
-      avatars[name] = record.entry.portrait;
-      avatarHashes[name] = record.entry.hash;
+    const previous = defaults.get(envId);
+    const next = new Map();
+    for (const [name, id] of identities) {
+      let selected = records.get(name)?.entry;
+      if (!selected?.portrait.url && !selected?.portrait.emoji) {
+        const prior = previous?.get(name);
+        const identity = id || prior?.identity || name;
+        selected = prior?.identity === identity ? prior.selected :
+          entry(assignedMascot(presets, envId, identity));
+        next.set(name, { identity, selected });
+      }
+      if (!selected) continue;
+      avatars[name] = selected.portrait;
+      avatarHashes[name] = selected.hash;
     }
+    defaults.set(envId, next);
     return result;
   }
   loadAvatars.cancel = (envId) => {
+    if (envId) defaults.delete(envId);
+    else defaults.clear();
     if (!envId || envId === "local") {
       local.abort();
       local = new AbortController();

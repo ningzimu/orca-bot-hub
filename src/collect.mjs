@@ -355,7 +355,7 @@ export function collector(
     if (requests.length) unresolved.set(key, requests);
     else unresolved.delete(key);
   }
-  async function collect({ env, envId, alias }, signal, limit, fresh) {
+  async function collect({ env, envId, alias, names = [] }, signal, limit, fresh) {
     const failedChats = new Set(),
       failedItems = new Set();
     let directoryIncomplete = false;
@@ -592,10 +592,8 @@ export function collector(
     const ps = work.value || { worktrees: [] };
     const a = agents.value || { agents: [] };
     const bots = directory.value || [];
-    const rosterPartial =
-      directory.status === "rejected" ||
-      directoryIncomplete ||
-      failedChats.size > 0;
+    const directoryPartial = directory.status === "rejected" || directoryIncomplete;
+    const rosterPartial = directoryPartial || failedChats.size > 0;
     const w = workers.value;
     const statusPartial =
       !work.value ||
@@ -632,6 +630,8 @@ export function collector(
       alias,
       settings(),
       Math.min(200, cutoff + Math.floor(limit * 0.15) - Date.now()),
+      // Keep locally assigned portraits for chats retained during directory outages.
+      directoryPartial ? [...names.map(name => ({ name })), ...bots] : bots,
     );
     return {
       env,

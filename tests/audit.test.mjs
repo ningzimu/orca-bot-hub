@@ -1126,6 +1126,63 @@ test("portrait RPC keeps bytes out of state and rejects stale hashes, disabled s
   }
 });
 
+test("paired defaults reach the panel by hash with SSH off and respect the avatar switch", async t => {
+  const { mkdirSync, mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "hub-defaults-"));
+  const dir = join(root, "app.asar.unpacked", "out", "renderer", "assets");
+  mkdirSync(dir, { recursive: true });
+  const url = "data:image/webp;base64," + Buffer.from("RIFF0000WEBPsynthetic").toString("base64");
+  writeFileSync(join(dir, "BotAvatar-demo.js"), 'var files={"../bot-mascots/A1.webp":"' + url + '"}');
+  const original = process.env.ORCA_APP_RESOURCES_PATH;
+  t.after(() => {
+    if (original === undefined) delete process.env.ORCA_APP_RESOURCES_PATH;
+    else process.env.ORCA_APP_RESOURCES_PATH = original;
+    rmSync(root, { recursive: true, force: true });
+  });
+  process.env.ORCA_APP_RESOURCES_PATH = root;
+  let name = "Atlas", unavailable = false, settings = { fetchRemoteAvatars: false };
+  const f = setup(t, {
+    readSettings: () => settings,
+    discovery: remote("paired"),
+    intercept(env, args) {
+      if (env !== "paired" || args[0] !== "bot") return;
+      if (args[1] === "list" && unavailable) throw Error("no directory");
+      if (args[1] === "list") return { bots: [{ name, id: "stable" }] };
+      if (args[1] === "chats") return { bot: name, chats: [side] };
+    },
+  });
+  await flush();
+  const remoteHost = () => f.rpc.state().hosts.find(h => h.envId === "paired");
+  const hash = remoteHost().avatarHashes.Atlas;
+  const request = () => f.rpc.avatar({ envId: "paired", name, hash });
+  assert.ok(hash);
+  assert.equal(request().url, url);
+  assert.doesNotMatch(JSON.stringify(remoteHost()), /data:image/);
+  name = "Renamed";
+  await f.refresh();
+  assert.equal(remoteHost().avatarHashes[name], hash);
+  assert.equal(request().url, url);
+  assert.deepEqual(f.rpc.avatar({ envId: "paired", name, hash: "stale" }), { url: "" });
+  unavailable = true;
+  await f.refresh();
+  assert.equal(remoteHost().directoryFailed, true);
+  assert.equal(remoteHost().avatarHashes[name], hash);
+  assert.equal(request().url, url);
+  unavailable = false;
+  settings = { preferCustomAvatar: false };
+  await f.configure();
+  await flush();
+  assert.deepEqual(remoteHost().avatarHashes, {});
+  assert.deepEqual(request(), { url: "" });
+  settings = {};
+  await f.configure();
+  await flush();
+  assert.equal(remoteHost().avatarHashes[name], hash);
+  assert.equal(request().url, url);
+});
+
 test("desktop alerts default to silent and each saved opt-in works independently", async (t) => {
   for (const [state, key] of [
     ["done", "notifyOnDone"],

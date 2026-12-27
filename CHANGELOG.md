@@ -8,7 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 - Inbox and Courtyard show one entry per active conversation. In Sessions, open items appear under their chat by default. Use the left arrow to collapse them. All counters count chats and project sessions once.
-- The new default Bot icon shares the rounded corners of other portraits and project badges. Working project cards in Courtyard show the project name above the task or worktree.
+- When a portrait is missing, Bot Hub assigns one of 19 built-in Orca mascots and one of seven soft colors. Each bot keeps its look across refreshes and restarts, even on paired machines with SSH off. The rounded Bot icon appears when portraits are disabled or the local artwork is missing.
+- Working project cards in Courtyard show the project name above the task or worktree.
 - A request for input wakes its chat and stays visible until the last request is resolved. Missing chats fall back to Home. Linked active workers keep a conversation working. Plans and waiting items remain quiet.
 - Projects use their Orca names, badge colors and local icons. External images fall back to a badge. Shortened courtyard names scroll on hover or keyboard focus unless reduced motion is enabled.
 
