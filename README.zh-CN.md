@@ -5,10 +5,12 @@
 <h1 align="center">Bot Hub for Orca</h1>
 
 <p align="center">
-  把本机和已配对机器上的所有 Bot 对话与项目工作区收进一个侧栏——不错过任何待拍板回复，一键直达上下文，也能安全清理越积越多的旧旁聊。
+  多 Bot 协作时，任务陆续完成，回复却散在 Orca 的各个对话里。Bot Hub 让你在侧栏收件箱里统一查看各个 Bot 和项目工作树的新回复、待拍板请求与异常。即使其他 Bot 还在忙，也能清到 <strong>Inbox Zero</strong>。
 </p>
 
 <p align="center">
+  <a href="https://orca.dev/plugins/ningzimu/orca-bot-hub"><img alt="Orca Plugins" src="https://img.shields.io/badge/Orca-Plugins-1f6feb"></a>
+  <a href="https://github.com/ningzimu/orca-bot-hub/releases/latest"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/ningzimu/orca-bot-hub"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg"></a>
   <img alt="Orca ≥ 1.4.291" src="https://img.shields.io/badge/Orca-%3E%3D1.4.291-1f6feb">
   <img alt="双语界面：English / 简体中文" src="https://img.shields.io/badge/%E7%95%8C%E9%9D%A2-EN%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-0f766e">
@@ -20,8 +22,8 @@ https://github.com/user-attachments/assets/f534de96-1bfd-4842-92de-20c78ebeb5c1
 
 ## 为什么需要 Bot Hub？
 
-- **不再靠切标签肉眼巡检**
-  同时开着多个 Bot 和项目，甚至连着公司机和家里机时，最容易漏看谁卡住等你拍板、谁中途出错、谁刚刚跑完。**收件箱**把需要你处理的对话统一浮在最上面，正在跑的和已处理的自然沉底，像清空邮件一样一条条处理完就能回到 `Inbox Zero`。
+- **离开一会儿，回来怎么知道谁跑完了？**
+  Orca 里没有一个地方能集中查看所有 Bot 完工后的回复。本机和几台配对机器上同时跑着多个 Bot，挨个翻对话很容易漏看。打开**收件箱**，一眼就能看到谁刚跑完、谁在等你拍板、谁中途出错。
 - **告别层层翻找，一键回到上下文**
   **会话树**把同一台机器上的 Bot 对话和项目工作树排在一起。对话下方默认展开未完成事项。选好机器和「仅 Bot / 仅项目」后，下次打开侧栏会回到上次的范围。
 - **放心清理旧旁聊，不怕误关活任务**
@@ -45,6 +47,8 @@ https://github.com/user-attachments/assets/f534de96-1bfd-4842-92de-20c78ebeb5c1
 
 ### 1. 收件箱 *（默认）*
 
+收件箱借鉴了 [T3 Code](https://github.com/pingdotgg/t3code) 侧边栏的「注意力收件箱」（Attention Inbox）设计，把暂时不用你插手的`工作中`、`稍后处理`和`已搞定`放在底部。`工作中`的 Bot 一旦跑完、需要你拍板或中途出错，对话就会自动回到上方。
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/zh-CN/screenshots/inbox-dark.webp">
   <source media="(prefers-color-scheme: light)" srcset="docs/zh-CN/screenshots/inbox-light.webp">
@@ -61,7 +65,7 @@ https://github.com/user-attachments/assets/f534de96-1bfd-4842-92de-20c78ebeb5c1
 </details>
 
 - **该拍板的置顶，不打扰的沉底**：置顶对话排在最前，紧接着是需要拍板、异常中断和新完成的回复；全部处理完即回到 `Inbox Zero`。
-- **切换机器或范围**时，`工作中`、`稍后处理`和`已搞定`始终停在底部，数量按当前范围计算。`已搞定`默认折叠。只有搜索或点击顶栏状态时，匹配的底部分组才会提到上方。
+- **切换机器或范围**时，各组仍停在底部，数量随筛选范围更新。`已搞定`默认折叠。只有搜索或点击顶栏状态时，匹配的底部分组才会提到上方。
 - **待拍板跟着对话走**。只要有一条事项需要你拍板，对话就会被唤醒，并显示最新问题和待拍板数量。全部处理完后，对话恢复原有状态。有关联任务正在执行时，对话显示`工作中`。计划中、等待中或没有实际运行的事项保持静音。
 - **所有条目都能置顶**，其中`工作中`和`待拍板`的条目不能收起。对已结束的会话点`搞定`会收起本轮回复，有新回复时会重新出现。
 - **稍后处理**适用于除`待拍板`外的所有条目。移入`稍后处理`分组时，可选 30 分钟后、1 小时后、3 小时后或明早 9:00 提醒。仍在运行的任务在顶栏、状态栏、**会话树**、**庭院**和关闭旁聊保护中仍计为`工作中`。正常完工会静默等到提醒时间，出现新的待拍板或异常才会提前唤醒。

@@ -5,10 +5,12 @@
 <h1 align="center">Bot Hub for Orca</h1>
 
 <p align="center">
-  Keep every bot chat and project workspace across your local and paired machines in one Orca sidebar—never miss a reply waiting on your decision, jump straight back into context, and safely clean up old side chats.
+  When bots finish in Orca, their replies land in separate chats. Bot Hub is an Orca plugin for multi-agent work across Git worktrees and paired machines. One sidebar inbox brings replies, requests for input, and errors together so you can reach <strong>Inbox Zero</strong> while other bots keep working.
 </p>
 
 <p align="center">
+  <a href="https://orca.dev/plugins/ningzimu/orca-bot-hub"><img alt="Orca Plugins" src="https://img.shields.io/badge/Orca-Plugins-1f6feb"></a>
+  <a href="https://github.com/ningzimu/orca-bot-hub/releases/latest"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/ningzimu/orca-bot-hub"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg"></a>
   <img alt="Orca ≥ 1.4.291" src="https://img.shields.io/badge/Orca-%3E%3D1.4.291-1f6feb">
   <img alt="UI Languages: EN / zh-CN" src="https://img.shields.io/badge/UI-EN%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-0f766e">
@@ -20,8 +22,8 @@ https://github.com/user-attachments/assets/f8b88a66-28c7-4f8e-8821-a19d9e3731e0
 
 ## Why Bot Hub?
 
-- **Stop tab-hopping just to see who finished**
-  When multiple bots and project worktrees are running—often split across a work laptop and a home machine—it is easy to miss who is blocked waiting on your decision or who hit an error. **Inbox** floats everything that needs you to the top while active and finished sessions stay tucked underneath, so you can clear your queue down to `Inbox Zero`.
+- **Who finished while you were away?**
+  Orca has no single place to catch up on replies from all your bots. Checking chats one by one across your local and paired machines makes it easy to miss a reply. Open **Inbox** to see who just finished, who needs your decision, and who hit an error.
 - **Jump straight back into context without digging**
   **Sessions** groups chats and project worktrees by machine. Open Orca items appear under their chats by default. Bot Hub remembers your machine and scope the next time you open the sidebar.
 - **Clean up old side chats without killing live work**
@@ -45,6 +47,8 @@ All three views share a machine filter, a scope switch (`All` / `Bots` / `Projec
 
 ### 1. Inbox *(Default)*
 
+Inspired by the Attention Inbox in the [T3 Code](https://github.com/pingdotgg/t3code) sidebar, Bot Hub keeps `Working`, `Snoozed`, and `Done` at the bottom because they don’t need your attention right now. When a bot in `Working` finishes, asks for input, or hits an error, its chat automatically moves back up.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/inbox-dark.webp">
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/inbox-light.webp">
@@ -61,7 +65,7 @@ All three views share a machine filter, a scope switch (`All` / `Bots` / `Projec
 </details>
 
 - **Decisions first.** Pinned conversations stay on top, followed by chats that need your input, interruptions and new replies. When nothing needs you, you’ll see `Inbox Zero`.
-- **Switch machines or choose Projects** and `Working`, `Snoozed` and `Done` stay at the bottom with counts for that scope. `Done` starts collapsed. Only a search or a status selection can lift matching shelves to the top.
+- **Switch machines or change scope** and the groups stay at the bottom with updated counts. `Done` starts collapsed. Only a search or a status selection can bring matching groups to the top.
 - **One conversation, one decision queue.** A `Needs you` item wakes its chat and shows the latest question and the number of requests. You can mark it done or snooze it again once all requests are resolved and the chat allows it. A running worker keeps its chat in `Working`. Plans, waiting items and inactive tasks stay quiet.
 - **Pin any row**, including `Working` and `Needs you` rows, which cannot be dismissed. For finished chats, `Mark done` clears the current reply until a new one arrives.
 - **Snooze a thread** for 30 minutes, 1 hour, 3 hours or until 9:00 tomorrow. All rows except `Needs you` can move to `Snoozed`. Active runs still count as `Working` in the header, status bar, **Sessions**, **Courtyard** and side-chat protections. Normal completion stays quiet until the reminder. A new `Needs you` or error wakes the thread early.
