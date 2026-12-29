@@ -53,6 +53,7 @@ export function closeBlocked(r) {
   return !!(
     r.stale ||
     r.statusUnknown ||
+    r.dispatchUnknown ||
     ["working", "needs_you"].includes(r.bucket) ||
     /^(working|running|in_progress|blocked|waiting|permission|needs_you|needs-you)$/.test(
       r.state,
@@ -67,11 +68,20 @@ export function cleanupBlocked(r) {
     interrupted(r)
   );
 }
+const runtimeRequest = state =>
+  ["waiting", "blocked", "permission", "needs_you", "needs-you"].includes(state);
+
+// A missing dispatch leaves actions locked, but cannot hide a confirmed
+// request from the chat itself.
+export function keepPriorStatus(r) {
+  return r.stale || (r.statusUnknown && !(r.dispatchUnknown && runtimeRequest(r.state)));
+}
+
 export function transition(r, old = {}, now = Date.now(), action) {
   // Track the chat underneath temporary signals. Resolving a request or
   // losing a dispatch must not manufacture a new reply or a completion.
   const previous = old.chat ?? old;
-  const chat = (r.stale || r.statusUnknown) && previous.bucket
+  const chat = keepPriorStatus(r) && previous.bucket
     ? { ...previous, finished: false }
     : chatTransition(r, previous, now, action);
   if (!r.input && (!r.executing || chat.bucket === "needs_you")) return chat;
@@ -110,10 +120,7 @@ function chatTransition(r, old, now, action) {
     viewedAt = old.viewedAt,
     away = r.active ? null : (old.away ?? now);
   if (failed && !dismissed) bucket = "interrupted";
-  else if (
-    ["waiting", "blocked", "permission", "needs_you", "needs-you"].includes(r.state)
-  )
-    bucket = "needs_you";
+  else if (runtimeRequest(r.state)) bucket = "needs_you";
   else if (["working", "running", "in_progress"].includes(r.state))
     bucket = "working";
   else if (
@@ -163,17 +170,18 @@ function chatTransition(r, old, now, action) {
 export function notice(r, s, old, settings, now, baseline, lang = "en") {
   const m = messages[lang];
   if (baseline || now - (old?.notified ?? -Infinity) < 30000) return;
+  const pending = old?.pendingNotice && s.turn === old.turn && s.bucket === old.bucket;
   let title;
   if (
     ["interrupted", "needs_you"].includes(s.bucket) &&
     settings.notifyOnNeedsYou === true &&
-    (s.bucket !== old?.bucket || s.turn !== old?.turn)
+    (pending || s.bucket !== old?.bucket || s.turn !== old?.turn)
   )
     title = s.bucket === "interrupted"
       ? m.notificationInterrupted
       : m.notificationInput;
   if (
-    s.finished &&
+    (s.finished || pending) &&
     ["review", "viewed"].includes(s.bucket) &&
     r.isBot &&
     !r.delegatedFrom &&
@@ -186,10 +194,12 @@ export function notice(r, s, old, settings, now, baseline, lang = "en") {
     : m.notificationHost.replace("{host}", () => r.env);
   return `${r.name?.trim() || m.worker} · ${title}${host}`;
 }
+function finishedWorker(w) {
+  return ["succeeded", "failed", "abandoned", "stopped", "done", "completed", "canceled", "cancelled"].includes(w.state) ||
+    ["reclaimable", "released"].includes(w.terminalState);
+}
 function liveWorker(w) {
-  return w.liveness === "live" &&
-    !["succeeded", "failed", "abandoned", "stopped", "done", "completed", "canceled", "cancelled"].includes(w.state) &&
-    !["reclaimable", "released"].includes(w.terminalState);
+  return w.liveness === "live" && !finishedWorker(w);
 }
 
 export function requestsInput(item) {
@@ -210,7 +220,10 @@ export function itemId(item) {
     Number.isSafeInteger(id) ? String(id) : "";
   const n = item?.number;
   const number = (Number.isSafeInteger(n) && n >= 0) || (typeof n === "string" && /^\d+$/.test(n));
-  return valid(item?.uid) || (number && String(n)) || valid(item?.id);
+  const uid = valid(item?.uid), id = valid(item?.id);
+  if (uid) return "uid:" + uid;
+  if (number) return "num:" + n;
+  return id && "id:" + id;
 }
 
 function inputSummary(items) {
@@ -233,7 +246,7 @@ function inputSummary(items) {
 
 // Called once per bot on one host. Never infer an execution link from a
 // shared workspace, chat title or bot name.
-function attachSignals(bot, chats, dispatches, linked, alerts, itemOwners) {
+function attachSignals(bot, chats, dispatches, linked, alerts, itemOwners, workersIncomplete) {
   const home = [...chats.values()].find((r) => r.ownerHome);
   const requests = new Map(), conflicts = [...(bot.conflicts || [])];
   // A list that aged out during this poll can still prevent misattribution.
@@ -269,10 +282,18 @@ function attachSignals(bot, chats, dispatches, linked, alerts, itemOwners) {
     if (!row || status !== "in_progress") continue;
     for (const link of Array.isArray(i.links) ? i.links : []) {
       if (link?.kind !== "dispatch" || link.settledAt != null) continue;
-      const worker = dispatches.get(link.latest ?? link.ref);
-      if (!worker && !link.state) row.dispatchUnknown = true;
-      if (worker ? !liveWorker(worker) :
-          !["working", "running", "in_progress"].includes(link.state)) continue;
+      const worker = dispatches.get(link.latest || link.ref);
+      const running = worker ? liveWorker(worker) :
+        ["working", "running", "in_progress"].includes(link.state);
+      // Inline state can describe a previous run. An unsettled link needs
+      // its latest worker, even if the original dispatch reported failure.
+      const finished = worker ? finishedWorker(worker) :
+        link.latest == null && finishedWorker(link);
+      if (workersIncomplete || (!running && !finished)) {
+        row.dispatchUnknown = row.statusUnknown = true;
+        row.canSend = false;
+      }
+      if (!running) continue;
       if (worker) linked.add(worker);
       const since = link.startedAt || i.updatedAt || i.createdAt;
       if (!row.executing || since < row.executing.since)
@@ -305,6 +326,7 @@ export function assemble(
   statusPartial = false,
   rosterPartial = bots.some((b) => b.chatsFailed),
   alerts = [],
+  workersIncomplete = false,
 ) {
   const rows = [],
     live = new Map(),
@@ -534,7 +556,7 @@ export function assemble(
       if (b.id != null) row.botId = b.id;
       chats.set(id, row);
     }
-    attachSignals(b, chats, dispatches, linked, alerts, itemOwners);
+    attachSignals(b, chats, dispatches, linked, alerts, itemOwners, workersIncomplete);
   }
   for (const [id, a] of live) {
     if (!id || used.has(id) || names.has(id)) continue;

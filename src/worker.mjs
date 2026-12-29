@@ -14,6 +14,7 @@ import {
   canSnooze,
   cleanupBlocked,
   closeBlocked,
+  keepPriorStatus,
   publicBucket,
   sessionId,
   validChatId,
@@ -243,7 +244,7 @@ function mergeRows(host, result, history) {
         }
       }
     }
-    if (!r.stale && !r.statusUnknown) continue;
+    if (!keepPriorStatus(r)) continue;
     if (r.input || r.executing) {
       // A verified signal remains visible even when navigation is unsafe.
       r.canSend = false;
@@ -253,7 +254,9 @@ function mergeRows(host, result, history) {
     if (old) {
       const prior = old.input || old.executing ? history.get(r.key)?.chat ?? old : old;
       for (const field of ["bucket", "started", "turn"]) r[field] = prior[field];
-      r.state = old.state;
+      // During a dispatch gap keep the displayed bucket, without turning
+      // an old request into a fresh runtime signal on a different turn.
+      if (!r.dispatchUnknown) r.state = old.state;
     } else {
       r.bucket = "idle";
       r.turn = transition(r).turn;
@@ -388,12 +391,13 @@ export function start(orca, run = cli) {
       reconcile(r, { op: action || "clear" });
     if (!action) reconcile(r);
     const snoozed = triage.get(r.key)?.snoozedUntil > now;
-    // A missing item can mask an active dispatch or a request. Do not
-    // spend the cooldown on a speculative interruption or completion.
-    const silent = baseline || !!action || snoozed || (r.itemsUnknown && s.bucket !== "needs_you");
-    const title = configured && notice(r, s, old, settings, now, silent, lang());
-    history.set(r.key, { ...s, notified: title ? now : old?.notified });
-    if (title) {
+    // Defer only an otherwise eligible notice, keeping no message content.
+    // Recovery must confirm the same turn and bucket before consuming cooldown.
+    const title = configured && notice(r, s, old, settings, now, baseline || !!action || snoozed, lang());
+    const pendingNotice = !!(title && r.itemsUnknown && s.bucket !== "needs_you");
+    const notified = title && !pendingNotice ? now : old?.notified;
+    history.set(r.key, { ...s, pendingNotice, notified });
+    if (title && !pendingNotice) {
       const { signal } = configured;
       orca.host
         .call(
@@ -625,7 +629,7 @@ export function start(orca, run = cli) {
         if (!h.at) baselines.set(h, new Set());
         const baseline = baselines.get(h);
         for (const r of result.rows) {
-          if ((r.stale || r.statusUnknown) && !r.input && !r.executing) continue;
+          if (keepPriorStatus(r) && !r.input && !r.executing) continue;
           step(r, baseline && !baseline.has(r.key));
           baseline?.add(r.key);
         }

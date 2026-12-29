@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import {
   accessSync,
   constants,
@@ -564,8 +564,22 @@ export function collector(
             continue;
           }
           const previous = values.get(id);
-          if (!previous || (bot && version(row) > version(previous)))
+          if (!previous) {
             values.set(id, row);
+            continue;
+          }
+          if (isDeepStrictEqual(previous, row)) continue;
+          // Only two comparable versions establish which copy wins.
+          // Ambiguous overlap cannot clear a request or authorize a send.
+          if (bot && row.version != null && previous.version != null) {
+            if (version(row) > version(previous)) {
+              values.set(id, row);
+              continue;
+            }
+            if (version(row) < version(previous)) continue;
+          }
+          partial = true;
+          if (bot && requestsInput(row)) values.set(id, row);
         }
         cursor = page.nextCursor;
         const continuing = typeof cursor === "string" && cursor.trim() !== "";
@@ -895,6 +909,7 @@ export function collector(
       statusPartial,
       rosterPartial,
       alerts,
+      env === "local" && (!w || w.partial),
     );
     signal.throwIfAborted();
     const projectImages = new Map();
@@ -1025,17 +1040,19 @@ export function collector(
     const alerts = [];
     // Reuse the normal chat/Home routing and dispatch precedence. An
     // incomplete preflight cannot mutate the poll cache or clear evidence.
-    const target = workers => assemble(env, { worktrees: [] }, [], [bot], workers,
-      envId, false, false, alerts).filter(r => r.id === row.id);
-    let rows = target([]);
-    if (rows.length !== 1 || alerts.length || rows[0].input || closeBlocked(rows[0])) return false;
-    if (env === "local" && (rows[0].dispatchUnknown || rows[0].executing)) {
+    // Start with the local worker list unverified. Only unsettled links
+    // routed to the selected chat (including Home fallback) require a read.
+    const target = page => assemble(env, { worktrees: [] }, [], [bot], page?.workers,
+      envId, false, false, alerts, env === "local" && !page).filter(r => r.id === row.id);
+    let rows = target();
+    if (rows.length !== 1 || alerts.length || rows[0].input) return false;
+    if (env === "local" && rows[0].dispatchUnknown) {
       const workers = await readPages("workers", read(["orchestration", "worker-list"], call), token);
       token.throwIfAborted();
       if (workers.partial) return false;
-      rows = target(workers.workers);
+      rows = target(workers);
     }
-    return rows.length === 1 && !rows[0].executing && !rows[0].dispatchUnknown;
+    return rows.length === 1 && !rows[0].executing && !closeBlocked(rows[0]);
   };
   // Settings and chat closes invalidate work in flight, not evidence.
   poll.cancel = cancel;

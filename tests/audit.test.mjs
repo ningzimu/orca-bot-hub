@@ -2818,3 +2818,221 @@ test("R2 P0-2 an item timeout cannot suppress a confirmed runtime request or per
   await f.refresh();
   assert.equal(f.row().bucket, "interrupted");
 });
+
+function failedChat(t, read) {
+  return setup(t, {
+    chats: [{ ...side, state: "failed" }],
+    intercept(_, args) {
+      if (args[0] === "agent" && args[1] === "list")
+        return { agents: [{ orcaSessionId: side.id, kind: "chat", state: "failed" }] };
+      return read(args);
+    },
+  });
+}
+
+for (const state of ["failed", "unknown"])
+  test("R2-P0-1 retry verifies the latest dispatch even with inline state " + state, async t => {
+    let mode = "before";
+    const f = failedChat(t, args => {
+      if (mode === "before") return;
+      if (args[1] === "item") return { items: [{
+        uid: "job", status: "working", chatId: side.id,
+        links: [{ kind: "dispatch", ref: "old", latest: "new", state }],
+      }] };
+      if (args[1] === "worker-list") {
+        if (mode === "timeout") throw Object.assign(Error(), { code: "cliTimeout" });
+        if (!args.includes("--cursor=more")) return {
+          workers: [{ dispatchId: "old", state: "failed", liveness: "live" }], nextCursor: "more",
+        };
+        if (mode === "partial") return { workers: [], partial: true };
+        if (mode === "uncertain") return { workers: [{ dispatchId: "new", liveness: "unknown" }] };
+        return { workers: [{ dispatchId: "new", state: mode, liveness: "live" }] };
+      }
+    });
+    await flush();
+    const retry = { ...f.row(), op: "retry" };
+    for (mode of ["working", "partial", "timeout", "uncertain"]) {
+      await f.rpc.act(retry).catch(() => {});
+      assert.equal(agentSends(f).length, 0);
+    }
+    assert.equal(f.calls.filter(c => c.args.includes("--cursor=more")).length, 3);
+    mode = "working";
+    await f.refresh();
+    assert.equal(f.row().bucket, "working");
+    for (mode of ["timeout", "partial", "uncertain"]) {
+      await f.refresh();
+      assert.equal(f.row().bucket, "working");
+      assert.ok(f.row().closeBlocked && f.row().cleanupBlocked);
+      await assertReadOnly(f, f.row());
+    }
+    assert.equal(f.notices().length, 0);
+    mode = "succeeded";
+    await f.refresh();
+    assert.equal(f.row().bucket, "interrupted");
+    await f.rpc.act({ ...f.row(), op: "retry" });
+    assert.equal(agentSends(f).length, 1);
+  });
+
+test("R2-P0-1 settled or unrelated links do not require a worker lookup for retry", async t => {
+  const f = failedChat(t, args => {
+    if (args[1] === "chats") return { chats: [{ ...side, state: "failed" }, { id: "home", home: true }] };
+    if (args[1] === "item") return { items: [
+      { uid: "open", status: "working", chatId: "gone", links: [{ kind: "dispatch", latest: "new" }] },
+      { uid: "old", status: "working", chatId: side.id, links: [{ kind: "dispatch", settledAt: 2 }] },
+    ] };
+  });
+  await flush();
+  f.calls.length = 0;
+  await f.rpc.act({ ...f.row(), op: "retry" });
+  assert.equal(agentSends(f).length, 1);
+  assert.ok(!f.calls.some(c => c.args[1] === "worker-list"));
+});
+
+test("R2-P0-2 string UIDs, fallback numbers and legacy IDs cannot erase a request", async t => {
+  let mode = "before";
+  const f = failedChat(t, args => {
+    if (mode === "before" || args[1] !== "item") return;
+    if (args.includes("--cursor=next")) return { items: [
+      { uid: "", number: 7, chatId: side.id, status: "needs_you", version: 1 },
+      { id: "7", chatId: side.id, status: "needs_you", version: 1 },
+    ] };
+    return { items: [{ uid: "7", status: "done", version: 2 }],
+      nextCursor: mode === "full" ? "next" : null, partial: mode === "gap" };
+  });
+  await flush();
+  mode = "full";
+  await f.rpc.act({ ...f.row(), op: "retry" }).catch(() => {});
+  assert.equal(agentSends(f).length, 0);
+  for (mode of ["full", "gap"]) {
+    await f.refresh();
+    assert.equal(f.row().input?.count, 2);
+    assert.equal(f.row().bucket, "needs_you");
+    assert.equal(f.rpc.state().incomplete, mode === "gap");
+  }
+  mode = "resolved";
+  await f.refresh();
+  assert.equal(f.row().bucket, "interrupted");
+});
+
+test("R2-P0-2 contradictory copies of one version block a send in either page order", async t => {
+  let records = [];
+  const f = failedChat(t, args => {
+    if (args[1] === "item") return { items: records };
+  });
+  await flush();
+  records = ["done", "needs_you"].map(status => ({ number: 7, chatId: side.id, status, version: 2 }));
+  await f.rpc.act({ ...f.row(), op: "retry" }).catch(() => {});
+  assert.equal(agentSends(f).length, 0);
+  for (let i = 0; i < 2; i++) {
+    await f.refresh();
+    assert.ok(f.rpc.state().incomplete && !f.row().canSend);
+    assert.equal(f.row().input?.count, 1);
+    records.reverse();
+  }
+  delete records[1].version;
+  await f.refresh();
+  assert.ok(f.rpc.state().incomplete && f.row().input);
+  records[1].version = 2;
+  records[0].version++;
+  await f.refresh();
+  assert.ok(!f.rpc.state().incomplete && !f.row().input);
+});
+
+test("R2-P1-1 an unverified dispatch is read-only even on the first poll", async t => {
+  let active = true;
+  const f = setup(t, {
+    intercept(_, args) {
+      if (args[1] === "item") return { items: active ? [{
+        uid: "job", status: "working", chatId: side.id, links: [{ kind: "dispatch", ref: "run" }],
+      }] : [] };
+      if (args[2] === "close") return { bot: "A", chats: [{ chatId: side.id, status: "closed" }] };
+    },
+  });
+  await flush();
+  for (let i = 0; i < 2; i++) {
+    const row = f.row(), state = f.rpc.state();
+    assert.ok(row.dispatchUnknown && row.statusUnknown && row.incomplete && row.closeBlocked && row.cleanupBlocked);
+    assert.ok(state.incomplete && state.hosts[0].online && state.hosts[0].partial);
+    assert.equal(state.hosts[0].diagnostics.unverifiedRows, 1);
+    await assertReadOnly(f, row);
+    await f.refresh();
+  }
+  active = false;
+  await f.refresh();
+  assert.ok(!f.rpc.state().incomplete && !f.row().offline && !f.row().closeBlocked);
+});
+
+for (const state of ["failed", "done"])
+  test("R2-P1-2 confirm a " + state + " notification once after item timeouts", async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    let gap = false;
+    const f = setup(t, {
+      chats: [{ ...side, state: "working" }],
+      intercept(_, args) {
+        if (args[1] === "item" && gap) throw Object.assign(Error(), { code: "cliTimeout" });
+      },
+    });
+    await flush();
+    f.chats[0].state = state;
+    gap = true;
+    await f.refresh();
+    await f.refresh();
+    assert.deepEqual(f.notices(), []);
+    gap = false;
+    await f.refresh();
+    const title = state === "failed" ? "A · 中断" : "A · 完成";
+    assert.deepEqual(f.notices(), [{ title, body: "Side" }]);
+    t.mock.timers.tick(31000);
+    await f.refresh();
+    assert.equal(f.notices().length, 1);
+  });
+
+test("R2-P1-1 an unresolved dispatch never hides a verified request from the runtime", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = setup(t, {
+    chats: [{ ...side, state: "working" }],
+    intercept(_, args) {
+      if (args[1] === "item" && this.chats[0].state !== "working")
+        return { items: [{ number: 1, status: "working", chatId: side.id,
+          links: [{ kind: "dispatch", latest: "unknown" }] }] };
+    },
+  });
+  await flush();
+  f.chats[0].state = "needs_you";
+  await f.refresh();
+  assert.equal(f.row().bucket, "needs_you");
+  assert.equal(f.notices().length, 1);
+  await assertReadOnly(f, f.row());
+  await flush();
+  t.mock.timers.tick(31000);
+  f.chats[0].state = "failed";
+  f.chats[0].lastActivityAt++;
+  await f.refresh();
+  assert.equal(f.notices().length, 1);
+});
+
+test("R2-P1-2 a pending completion expires on a changed turn, a read or a confirmed request", async t => {
+  for (const change of ["different turn", "view", "request", "snooze", "settings"]) {
+    let gap = false;
+    const f = setup(t, {
+      chats: [{ ...side, state: "working" }],
+      intercept(_, args) {
+        if (args[1] === "item" && gap) return { items: [], partial: true };
+      },
+    });
+    await flush();
+    if (change === "snooze") await f.rpc.act({ ...f.row(), op: "snooze", until: Date.now() + 60000 });
+    gap = true;
+    f.chats[0].state = "done";
+    await f.refresh();
+    assert.deepEqual(f.notices(), []);
+    if (change === "different turn") f.chats[0].lastActivityAt++;
+    if (change === "view") await f.rpc.act({ ...f.row(), op: "view" });
+    if (change === "request") f.chats[0].state = "needs_you";
+    gap = false;
+    if (change === "settings") await f.configure();
+    await f.refresh();
+    await f.refresh();
+    assert.deepEqual(f.notices().map(n => n.title), change === "request" ? ["A · 待拍板"] : [], change);
+  }
+});
