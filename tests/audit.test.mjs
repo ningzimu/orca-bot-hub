@@ -1375,6 +1375,134 @@ async function assertReadOnly(f, row) {
   );
 }
 
+test("a quiet partial keeps cached and unverified chats read-only and preserves requests", async t => {
+  let fault;
+  const f = setup(t, {
+    intercept(_, args) {
+      if (args[1] === fault) throw Object.assign(Error("private detail"), { code: "cliTimeout" });
+      if (args[1] === "item")
+        return { items: [{ uid: "q", status: "needs_you", chatId: side.id }] };
+      if (args[1] === "chats" && fault === "unknown")
+        return { chats: [{ ...side, state: "unknown" }] };
+    },
+  });
+  await flush();
+  for (fault of ["item", "unknown", "chats"]) {
+    await f.refresh();
+    const state = f.rpc.state();
+    assert.ok(state.incomplete && state.hosts[0].partial);
+    const row = f.row();
+    if (fault === "chats") {
+      // No matching chat or Home. Only the orphan warning can show the request.
+      assert.ok(row.stale && state.unassignedInput);
+      assert.ok(state.warning.includes("待拍板"));
+      assert.ok(!state.warning.includes(messages["zh-CN"].partial));
+    } else {
+      assert.equal(state.warning, "");
+      assert.equal(row.bucket, "needs_you");
+      assert.equal(row.closeBlocked, true);
+      assert.equal(state.counts.needs_you, 1);
+    }
+    if (fault !== "item") {
+      await assertReadOnly(f, row);
+      await assert.rejects(f.rpc.act({ ...row, op: "pin", value: true }));
+    }
+    assert.deepEqual(f.notices(), []);
+    fault = null;
+    await f.refresh();
+    assert.equal(f.rpc.state().warning, "");
+    assert.equal(f.row().bucket, "needs_you");
+  }
+});
+
+test("host failure streaks count completed polls, reset on recovery and exclude minor gaps", async t => {
+  let affected = "local", fault = "directory";
+  const f = setup(t, {
+    discovery: remote("r"),
+    intercept(id, args) {
+      if (id !== affected) return;
+      if (args[0] === "bot" && args[1] === "list" && fault === "directory")
+        return { bots: [{ name: "A" }], nextCursor: "more" };
+      if (args[0] === "agent" && fault === "status")
+        return { agents: [], truncated: true };
+      if (args[1] === "worker-list" && fault === "workers")
+        return { workers: [], warnings: ["private detail"] };
+    },
+  });
+  await flush();
+  const state = f.rpc.state;
+  const streak = () => state().hosts.find(h => h.envId === affected).diagnostics.consecutive;
+  assert.equal(streak(), 1);
+  await f.refresh();
+  assert.equal(state().warning, "");
+  assert.equal(streak(), 2);
+  await f.rpc["filters.set"]({ scope: "bots", host: "local" });
+  assert.equal(streak(), 2);
+  await f.refresh();
+  assert.equal(state().warning, "本机 · " + messages["zh-CN"].partial);
+  affected = "r";
+  fault = "status";
+  for (const count of [1, 2, 3]) {
+    await f.refresh();
+    assert.equal(streak(), count);
+    assert.equal(state().warning, count < 3 ? "" : "node-a · " + messages["zh-CN"].partial);
+  }
+  affected = "local";
+  fault = "workers";
+  for (let i = 0; i < 4; i++) {
+    await f.refresh();
+    assert.ok(state().incomplete);
+    assert.equal(streak(), 0);
+    assert.equal(state().warning, "");
+    assert.doesNotMatch(JSON.stringify(state().hosts[0].diagnostics), /private detail/);
+  }
+});
+
+test("an owner conflict remains visible across a failed follow-up lookup", async t => {
+  let lookup = "conflict";
+  const f = setup(t, {
+    intercept(_, args) {
+      if (args[0] !== "bot") return;
+      if (args[1] === "list") return { bots: [{ name: "A", id: "a" }] };
+      if (args[1] === "item") {
+        if (lookup === "timeout") throw Object.assign(Error(), { code: "cliTimeout" });
+        return { items: lookup === "conflict" ?
+          [{ uid: "q", status: "needs_you", owner: { botId: "b" } }] : [] };
+      }
+    },
+  });
+  await flush();
+  assert.match(f.rpc.state().warning, /归属不一致/);
+  lookup = "timeout";
+  await f.refresh();
+  assert.match(f.rpc.state().warning, /归属不一致/);
+  lookup = "resolved";
+  await f.refresh();
+  assert.equal(f.rpc.state().warning, "");
+});
+
+test("debounced workspace changes refresh chats without flushing complete items", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const f = setup(t);
+  await flush();
+  f.calls.length = 0;
+  f.events["agent.status.changed"]();
+  f.events["workspace.changed"]();
+  t.mock.timers.tick(350);
+  await flush();
+  assert.equal(f.calls.filter(({args}) => args[1] === "chats").length, 1);
+  assert.equal(f.calls.filter(({args}) => args[1] === "item").length, 0);
+  f.chats[0].state = "needs_you";
+  await f.refresh();
+  assert.equal(f.calls.filter(({args}) => args[1] === "item").length, 1);
+  assert.equal(f.row().bucket, "needs_you");
+  t.mock.timers.tick(3000);
+  f.events["agent.status.changed"]();
+  t.mock.timers.tick(350);
+  await flush();
+  assert.equal(f.calls.filter(({args}) => args[1] === "item").length, 2);
+});
+
 // The agent list can include a tab that the simultaneous worktree snapshot omits.
 function coldBot(t, { home = true, item = false, project = false } = {}) {
   const agent = {

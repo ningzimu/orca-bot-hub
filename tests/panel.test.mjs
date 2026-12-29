@@ -1564,6 +1564,85 @@ test("A-P1-4 even quiet side chat items open by default and only manual choices 
   assert.equal(run("treeExpansion.size"), 2);
 });
 
+for (const language of ["en", "zh-CN"])
+  test("worker and all views distinguish quiet gaps from actionable warnings in " + language, async t => {
+    const { run, html } = inboxContext();
+    const m = messages[language];
+    const handlers = {};
+    const bots = ["Alpha", "Beta", "Gamma"].map(name => ({ name }));
+    let fault;
+    const fail = code => { throw Object.assign(Error("private detail"), { code }); };
+    const worker = start({
+      panels: { handle: (key, fn) => (handlers[key] = fn), post() {} },
+      commands: { register() {} },
+      events: { on() {} },
+      host: { call: async () => {} },
+      storage: { get: async () => null, set: async () => {} },
+      settings: {
+        get: async () => ({ language, includeRemoteEnvironments: false, preferCustomAvatar: false }),
+        onDidChange() {},
+      },
+    }, () => async (_, args) => {
+      if (fault === "missing") fail("cliMissing");
+      if (fault === "offline") fail("cliTimeout");
+      if (fault === "directory" && args[0] === "bot" && args[1] === "list") fail("cliTimeout");
+      const bot = args.at(-1).slice("--bot=".length);
+      if (args[1] === "item" && bot === "Alpha") {
+        if (fault === "denied") fail("cliDenied");
+        if (fault === "partial") return { items: [], truncated: true };
+        if (fault === "orphan") return { items: [{ uid: "q", status: "needs_you", title: "<demo>" }] };
+      }
+      if (args[1] === "chats") {
+        if (fault === "many" && bot !== "Gamma" || fault === "one" && bot === "Alpha")
+          fail("cliTimeout");
+        const state = fault === "unknown" && bot === "Alpha" ? "unknown" : "working";
+        return { chats: [{ id: bot, state, home: false, lastActivityAt: 1 }] };
+      }
+      return { bots, agents: [], workers: [], worktrees: [], items: [] };
+    });
+    t.after(() => worker.dispose());
+    async function check(type, expected = "") {
+      fault = type;
+      if (type) handlers.refresh();
+      await new Promise(resolve => setImmediate(resolve));
+      const state = handlers.state();
+      assert.doesNotMatch(JSON.stringify(state), /private detail/);
+      for (const mode of ["INBOX", "TREE", "COURTYARD"]) {
+        run("mode=" + mode);
+        run("render")(state);
+        assert.equal(html().includes('role="alert"'), !!expected, type);
+        if (expected) assert.ok(html().includes(expected), type);
+        else assert.equal(state.warning, "");
+        assert.doesNotMatch(html(), /部分采集失败|<demo>/);
+      }
+      return state;
+    }
+    await check();
+    for (const type of ["one", "partial", "unknown"]) {
+      const state = await check(type);
+      assert.ok(state.incomplete && state.hosts[0].partial);
+      const row = state.rows.find(r => r.name === "Alpha");
+      if (type !== "partial") assert.ok(row.offline && !row.canSend && row.closeBlocked);
+      if (type === "one")
+        assert.deepEqual(state.hosts[0].diagnostics, {
+          sources: { chats: 1 }, failures: { cliTimeout: 1 }, unverifiedRows: 1, consecutive: 0,
+        });
+    }
+    await check("many");
+    await check("many");
+    const repeated = await check("many", m.partial);
+    assert.equal(repeated.hosts[0].diagnostics.failures.cliTimeout, 2);
+    await check("recovered");
+    await check("many");
+    await check("denied", m.cliDenied);
+    await check("directory", m.directoryFailed);
+    await check("offline", m.offline);
+    await check("missing", m.cliMissing);
+    const orphan = await check("orphan", m.missingHome.replace("{n}", "1"));
+    assert.ok(orphan.unassignedInput && html().includes("&lt;demo&gt;"));
+    await check("recovered");
+  });
+
 test("A-P2-2 missing owner Home warns instead of displaying Inbox Zero", () => {
   const { run, html } = inboxContext();
   run(`

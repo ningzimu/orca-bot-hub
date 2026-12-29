@@ -139,7 +139,11 @@
         background: var(--green);
         box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 20%, transparent);
       }
-      main > small { overflow-wrap: anywhere; }
+      main > [role="alert"] {
+        color: var(--fg);
+        margin-bottom: 8px;
+        overflow-wrap: anywhere;
+      }
       .empty {
         border: 1px dashed var(--line-strong);
         border-radius: 9px;
@@ -2322,7 +2326,10 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           );
         }
         looks.length = 0;
-        paint((data.warning ? "<small>" + esc(data.warning) + "</small>" : "") + content());
+        // The worker grades host failures. Incomplete data still guards
+        // empty states and actions independently of this banner.
+        const banner = data.warning ? `<small role="alert">${esc(data.warning)}</small>` : "";
+        paint(banner + content());
         measureName();
         paintOutfits();
         if (highlighted) highlight(highlighted);

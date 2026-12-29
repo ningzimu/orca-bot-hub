@@ -31,6 +31,7 @@ const poll = collector(
         sessions: h.rows?.length ?? 0,
         failedBots: h.failedBots?.length ?? 0,
         errors: h.errors,
+        diagnostics: h.diagnostics,
         ...(args.has("--names") && { host: h.env, names: h.names }),
       }),
     );

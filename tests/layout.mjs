@@ -1199,6 +1199,20 @@ function exercise() {
     if (document.querySelectorAll(".lawn .pawn").length !== 5) result.filterErrors++;
     document.querySelector('[data-tree-status="idle"]').click();
   }
+  const gap = { hosts: [{ ...hosts[0], partial: true }], ...sessionSummary(bots.slice(0, 6)), incomplete: true };
+  for (const tab of buttons) {
+    tab.click();
+    render(gap);
+    if (document.querySelector('main > [role="alert"]')) result.auditErrors++;
+    const warning = [ui.local, ui.partial, ui.cliTimeout].join(" · ");
+    render({ ...gap, warning });
+    const banner = document.querySelector('main > [role="alert"]');
+    if (!banner || banner.textContent !== warning || !banner.clientHeight ||
+        banner.scrollWidth > banner.clientWidth || document.documentElement.scrollWidth > innerWidth)
+      result.clipped++;
+    render(gap);
+    if (document.querySelector('main > [role="alert"]')) result.auditErrors++;
+  }
   render({ hosts: [{ env: "local", names: [], online: false }],
     rows: [], cliMissing: true, incomplete: true });
   for (const tab of buttons) {

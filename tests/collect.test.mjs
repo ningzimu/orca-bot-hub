@@ -167,9 +167,13 @@ for (const field of ["items", "workers"]) {
           result.failedItems,
           field === "items" ? ["Atlas"] : [],
         );
+        const reason = fault === "timeout" ? "cliTimeout" : fault === "throw" ? "failed" : "incomplete";
+        assert.deepEqual(result.diagnostics.failures, { [reason]: 1 });
+        assert.deepEqual(result.diagnostics.sources, { [field]: 1 });
         f.recover();
         const full = await f.read();
         assert.equal(full.partial, false);
+        assert.deepEqual(full.diagnostics.failures, {});
         assert.equal(sizeOf(full), 51);
         assert.equal(f.calls.length, 4);
       },
@@ -232,6 +236,153 @@ test("P2-01 four hung reads on A and B release their slots in time for C", async
     assert.ok(hung.every((signal) => signal.aborted));
   }
   assert.equal(hung.length, 8);
+});
+
+const roster = (size) => Array.from({ length: size }, (_, i) => ({ name: "Bot" + i }));
+
+for (const [platform, delay] of [["win32", 1500], ["linux", 1100]])
+  test(platform + " allows a slow directory and seven waves for 14 cold bots", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+    let calls = 0, active = 0, peak = 0;
+    const poll = collector(async (_, args) => {
+      calls++;
+      const bot = args.find(a => a.startsWith("--bot="));
+      if (bot) peak = Math.max(peak, ++active);
+      await new Promise(resolve => setTimeout(resolve, delay));
+      if (bot) active--;
+      return { ...empty, bots: roster(14), chats: [{ id: bot, home: true }] };
+    }, h => h, undefined, undefined, () => ({ preferCustomAvatar: false }), platform);
+    t.after(() => poll.dispose());
+    const read = poll("local");
+    for (let wave = 0; wave < 8; wave++) {
+      assert.equal(poll("local"), read);
+      t.mock.timers.tick(delay);
+      await flush();
+    }
+    const h = await read;
+    assert.ok(h.online && !h.partial);
+    assert.equal(h.rows.length, 14);
+    assert.equal(calls, 32);
+    assert.equal(peak, 4);
+  });
+
+test("the Windows watchdog counts four warm waves instead of eight cold waves", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  let hung = false, items = 0;
+  const poll = collector(async (_, args) => {
+    if (args[1] === "item") items++;
+    if (hung && args[1] === "chats") return new Promise(() => {});
+    return { ...empty, bots: roster(16) };
+  }, h => h, undefined, undefined, () => ({ preferCustomAvatar: false }), "win32");
+  t.after(() => poll.dispose());
+  await poll("local");
+  hung = true;
+  const started = Date.now();
+  const read = poll("local");
+  await flush();
+  for (let i = 0; i < 4; i++) {
+    t.mock.timers.tick(1700);
+    await flush();
+  }
+  const result = await read;
+  assert.equal(items, 16);
+  assert.ok(result.online && result.partial);
+  assert.equal(result.at - started, 6800);
+  assert.equal(result.diagnostics.sources.chats, 16);
+});
+
+test("large hung rosters stop at the host cap without launching tiny tail reads", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const durations = [];
+  const poll = collector(async (_, args, signal) => {
+    if (!args.at(-1).startsWith("--bot=")) return { ...empty, bots: roster(50) };
+    const start = Date.now();
+    signal.addEventListener("abort", () => durations.push(Date.now() - start));
+    return new Promise(() => {});
+  }, h => h, undefined, undefined, () => ({ preferCustomAvatar: false }), "win32");
+  t.after(() => poll.dispose());
+  for (const [host, cap] of [["local", 20000], ["paired", 30000]]) {
+    durations.length = 0;
+    const start = Date.now();
+    const read = poll(host);
+    await flush();
+    for (let elapsed = 0; elapsed < cap; elapsed += 100) {
+      t.mock.timers.tick(100);
+      await flush();
+    }
+    const h = await read;
+    assert.ok(h.online && h.partial && h.at - start <= cap);
+    assert.equal(h.diagnostics.failures.cliTimeout, 100);
+    assert.ok(durations.length >= 4 && durations.length < 100);
+    assert.ok(durations.every(ms => ms >= 1500));
+  }
+});
+
+test("stagger complete item reads, prioritize requests and retry failed pages immediately", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const calls = [];
+  let fault = false;
+  const priority = "--bot=Bot14";
+  const poll = collector(async (_, args) => {
+    const bot = args.at(-1);
+    if (bot.startsWith("--bot=")) calls.push([args[1], bot]);
+    if (args[1] === "item" && bot === priority) {
+      if (fault) throw Object.assign(Error("private content"), { code: "cliTimeout" });
+      return { items: [{ uid: "q", status: "needs_you" }] };
+    }
+    return { ...empty, bots: roster(15), chats: [{ id: bot, home: true }] };
+  }, h => h);
+  t.after(() => poll.dispose());
+  async function read(after, fresh = false) {
+    calls.length = 0;
+    t.mock.timers.tick(after);
+    const h = await poll("local", fresh);
+    assert.equal(h.rows.filter(r => r.input).length, 1);
+    assert.equal(h.rows.find(r => r.input).name, "Bot14");
+    assert.equal(calls.filter(([k]) => k === "chats").length, 15);
+    return calls.filter(([k]) => k === "item").map(([, id]) => id);
+  }
+  assert.equal((await read(0)).length, 15);
+  assert.deepEqual(await read(350, "event"), []);
+  const first = await read(4650);
+  assert.deepEqual(calls[0], ["item", priority]);
+  assert.equal(first.length, 8);
+  assert.deepEqual(await read(350, "event"), []);
+  const second = await read(4650);
+  assert.equal(second.length, 8);
+  assert.equal(new Set([...first, ...second]).size, 15);
+  fault = true;
+  assert.deepEqual(await read(3000), [priority]);
+  fault = false;
+  assert.deepEqual(await read(0), [priority]);
+  assert.equal((await read(0, true)).length, 15);
+  assert.deepEqual(calls[0], ["item", priority]);
+  // No valid cache remains after a long pause.
+  assert.equal((await read(11000)).length, 15);
+});
+
+test("in-flight events coalesce and never downgrade a queued manual refresh", async t => {
+  let directory = 0, items = 0;
+  const releases = [];
+  const poll = collector(async (_, args) => {
+    if (args[0] === "bot" && args[1] === "list") {
+      directory++;
+      await new Promise(resolve => releases.push(resolve));
+    }
+    if (args[1] === "item") items++;
+    return empty;
+  }, h => h);
+  t.after(() => poll.dispose());
+  const read = poll("local");
+  for (const mode of ["event", true, "event", true]) assert.equal(poll("local", mode), read);
+  assert.equal(directory, 1);
+  releases.shift()();
+  await flush();
+  assert.equal(directory, 2);
+  releases.shift()();
+  await read;
+  assert.equal(items, 2);
+  assert.equal(directory, 2);
 });
 
 const portraits = {

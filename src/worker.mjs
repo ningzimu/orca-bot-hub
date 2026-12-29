@@ -267,6 +267,38 @@ function mergeRows(host, result, history) {
   return keys;
 }
 
+// Advance once per completed host poll. Rendering, changing filters and
+// re-reading a snapshot cannot turn one slow poll into a persistent outage.
+function trackFailures(host, result) {
+  const d = result.diagnostics;
+  // Include cached rows restored by mergeRows, which the collector cannot see.
+  let unknown = 0;
+  d.unverifiedRows = 0;
+  for (const row of result.rows) {
+    if (row.statusUnknown) unknown++;
+    if (row.stale || row.statusUnknown) d.unverifiedRows++;
+  }
+  const widespread = (count, total) => count >= 2 || (count > 0 && count === total);
+  const affected = result.directoryFailed || result.directoryIncomplete ||
+    result.statusPartial || widespread(result.failedBots.length, result.names.length) ||
+    widespread(unknown, result.rows.length);
+  d.consecutive = affected ? (host.diagnostics?.consecutive || 0) + 1 : 0;
+}
+
+function collectionWarning(h, lang) {
+  if (h.online == null) return "";
+  const m = messages[lang];
+  const failures = h.diagnostics.failures;
+  const explicit = failures.cliMissing ? "cliMissing" :
+    Object.keys(failures).find(code => code.startsWith("cli") && code !== "cliTimeout");
+  const reason = !h.online ? m.offline :
+    h.directoryFailed ? m.directoryFailed :
+    h.diagnostics.consecutive >= 3 ? m.partial : "";
+  if (!reason && !explicit) return "";
+  const detail = explicit || h.error || (failures.cliTimeout && "cliTimeout");
+  return [machine(h.env, lang), reason, m[detail]].filter(Boolean).join(" · ");
+}
+
 export function start(orca, run = cli) {
   let settings,
     filters = normalizeFilters(),
@@ -426,7 +458,7 @@ export function start(orca, run = cli) {
       configured && filters.host !== "all" &&
       !visible.some((h) => h.envId === filters.host);
     const cliMissing = visible.some(
-      (h) => h.envId === "local" && h.error === "cliMissing",
+      (h) => h.envId === "local" && h.diagnostics?.failures.cliMissing,
     );
     const sessions = visible.flatMap((h) =>
       h.rows.map((r) => ({
@@ -484,21 +516,7 @@ export function start(orca, run = cli) {
           [machine(h.env, lang()), name, translate(conflict ? "itemOwnerMismatch" : "missingHome").replace("{n}", input.count),
             truncate(input.text, 88)].filter(Boolean).join(" · "),
         )),
-        ...visible
-          .filter(
-            (h) =>
-              (h.error || h.partial) &&
-              !(cliMissing && !sessions.length && h.error === "cliMissing"),
-          )
-          .map((h) =>
-            [
-              machine(h.env, lang()),
-              h.online && translate("partial"),
-              translate(h.error || h.errors?.[0]),
-            ]
-              .filter(Boolean)
-              .join(" · "),
-          ),
+        ...visible.map(h => collectionWarning(h, lang())),
       ]
         .filter(Boolean)
         .join(" · "),
@@ -581,6 +599,7 @@ export function start(orca, run = cli) {
       if (!h || disposed || !configured) return;
       if (result.online) {
         const keys = mergeRows(h, result, history);
+        trackFailures(h, result);
         if (!result.partial) {
           for (const map of [history, triage])
             if (pruneMissing(map, h.envId, keys, result.at)) dirty = true;
@@ -1037,7 +1056,10 @@ export function start(orca, run = cli) {
     if (disposed || !configured) return;
     clearTimeout(debounce);
     debounce = setTimeout(() => {
-      if (!disposed && loaded && configured) poll("local", true);
+      if (!disposed && loaded && configured) {
+        const local = hosts.find(h => h.envId === "local");
+        if (local) poll(local, "event");
+      }
     }, 350);
   }
   subscriptions.push(
@@ -1068,6 +1090,7 @@ export function start(orca, run = cli) {
       h.at = 0;
       h.online = undefined;
       h.error = "";
+      h.diagnostics = undefined;
       h.projectImages = undefined;
       h.avatars = {};
       h.avatarHashes = {};

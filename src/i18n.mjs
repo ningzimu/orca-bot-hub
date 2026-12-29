@@ -303,7 +303,11 @@ const pairs = {
     "Cannot read inbox. Changes are temporary.",
     "收件箱状态读取失败，暂仅本次有效",
   ],
-  partial: ["Incomplete results", "部分采集失败"],
+  directoryFailed: ["Bot list unavailable", "无法获取 Bot 列表"],
+  partial: [
+    "Repeated refresh failures. Some sessions may be out of date.",
+    "连续多次刷新不完整，部分会话状态可能滞后",
+  ],
   discoveryFailed: ["Machine discovery failed.", "机器发现失败"],
   discoveryCached: [
     "Machine discovery failed. Keeping the last list.",

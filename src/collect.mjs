@@ -304,11 +304,14 @@ export function environments(list, settings) {
   return [...new Set(["local", ...names])];
 }
 
-function errorCode(error) {
-  if (error?.name === "AbortError") return "cliTimeout";
-  return /^cli/.test(error?.code) && Object.hasOwn(messages.en, error.code)
-    ? error.code
-    : "cliRequest";
+function errorCode(error, fallback = "cliRequest") {
+  const code = error?.code;
+  if (error?.name === "AbortError" || error?.name === "TimeoutError" ||
+      code === "ETIMEDOUT" || code === "ABORT_ERR")
+    return "cliTimeout";
+  return typeof code === "string" && code.startsWith("cli") && Object.hasOwn(messages.en, code)
+    ? code
+    : fallback;
 }
 
 const warned = (page) => !!(page.partial || page.truncated || page.warnings?.length);
@@ -316,15 +319,63 @@ export const incompleteSource = (page) => warned(page) || !!page.nextCursor;
 const paginationHint =
   /^Showing \d+ of \d+ (?:Dispatches|[Ii]tems), newest first; more are on later pages\. Follow page\.nextCursor with --cursor\.$/;
 
+const concurrency = 4;
+const itemTTL = 10000;
+
+// Start with the normal discovery deadline. Only once the directory and
+// cache hits are known can we size the Bot queue and move the host watchdog.
+function pollBudget(local, platform, override, control) {
+  const started = Date.now();
+  const base = override ?? (local ? 5500 : 12000);
+  const data = Math.floor(base * 0.8);
+  const reserve = base - data;
+  const ceiling = started + (local ? 20000 : 30000) - reserve;
+  const minimum = override != null ? 0 : platform === "win32" ? 1500 : 1100;
+  let timer;
+  function arm(cutoff) {
+    clearTimeout(timer);
+    timer = setTimeout(
+      () => control.abort(cliError("cliTimeout")),
+      cutoff + reserve - Date.now(),
+    );
+  }
+  arm(started + data);
+  return {
+    cutoff: started + data,
+    reserve,
+    extend(count) {
+      const waves = Math.ceil(count / concurrency);
+      // Allow timer jitter between waves, even when every slot times out.
+      const target = Math.min(ceiling, Date.now() + waves * (minimum + 200));
+      if (minimum && target > this.cutoff) {
+        this.cutoff = target;
+        arm(target);
+      }
+    },
+    deadline(left) {
+      const now = Date.now();
+      const remaining = this.cutoff - now;
+      // At the hard cap, skip work we cannot give a full slot. The next
+      // poll rotates the queue and retries it outside the complete cache.
+      if (remaining < minimum) return now;
+      const share = Math.floor(remaining / Math.ceil(left / concurrency));
+      return now + Math.min(data, Math.max(minimum, share));
+    },
+    clear() { clearTimeout(timer); },
+  };
+}
+
 export function collector(
   call,
   emit,
   timeout,
   remoteTimeout,
   settings = () => ({}),
+  platform = process.platform,
 ) {
   const pending = new Map(),
     startIndex = new Map(),
+    nextBatch = new Map(),
     unresolved = new Map(),
     catalogs = new Map(),
     cache = new Map();
@@ -343,25 +394,68 @@ export function collector(
   const version = item => Number(item.version ?? -1);
   function retainRequests(key, bot, partial) {
     const id = (i) => i.uid ?? i.id ?? i.number;
-    if (partial && unresolved.has(key)) {
+    const prior = partial ? unresolved.get(key) : null;
+    if (prior) {
       const seen = new Map(bot.items.map((i, index) => [id(i), index]));
-      for (const i of unresolved.get(key)) {
+      for (const i of prior.requests) {
         const index = seen.get(id(i));
         if (index == null) bot.items.push(i);
         else if (version(bot.items[index]) < version(i)) bot.items[index] = i;
       }
     }
     const requests = bot.items.filter(requestsInput);
-    if (requests.length) unresolved.set(key, requests);
+    // Keep only the count of conflicting requests, scoped to the original
+    // Bot ID. A missing page cannot clear the warning or transfer ownership.
+    const conflicts = bot.conflicts.length || prior?.conflicts || 0;
+    if (requests.length || conflicts) unresolved.set(key, { requests, conflicts });
     else unresolved.delete(key);
   }
-  async function collect({ env, envId, alias, names = [] }, signal, limit, fresh) {
+  // Refresh the oldest half early on large rosters. Count expired entries
+  // against that allowance, but never defer cold reads or use expired data.
+  function botQueue({ envId, rows = [] }, bots, fresh) {
+    const now = Date.now();
+    const start = startIndex.get(envId) || 0;
+    // A runtime request can precede the corresponding item. A row name
+    // only affects scheduling, never cache identity or ownership.
+    const asking = new Set(rows.filter(r => r.isBot && r.bucket === "needs_you").map(r => r.name));
+    const entries = bots.map((_, i) => {
+      const bot = bots[(i + start) % bots.length];
+      const key = identity(envId, bot);
+      const saved = cache.get(key);
+      const age = saved ? now - saved.at : Infinity;
+      return { bot, key, saved, age, priority: unresolved.has(key) || asking.has(bot.name) };
+    });
+    const ordinary = entries.filter(e => !e.priority).sort((a, b) => b.age - a.age);
+    const batch = bots.length > concurrency && now >= (nextBatch.get(envId) || 0)
+      ? Math.ceil(ordinary.length / 2) : 0;
+    const early = new Set(ordinary.slice(0, batch).filter(e => e.age >= 4000));
+    // Multiple debounced events must not immediately take the other half.
+    if (early.size) nextBatch.set(envId, now + 4000);
+    const queue = [];
+    for (const entry of entries) {
+      const { bot, saved, age, priority } = entry;
+      queue.push({ bot, items: false });
+      if (fresh || !saved || age >= itemTTL || early.has(entry) || (priority && age >= 3000))
+        queue.push({ bot, items: true, key: entry.key, priority });
+      else bot.items = saved.items;
+    }
+    // Reserve the first slots for known questions while preserving the
+    // rotated order of the remaining chat and item reads.
+    const first = queue.filter(task => task.priority).slice(0, concurrency);
+    return [...first, ...queue.filter(task => !first.includes(task))];
+  }
+  async function collect(host, signal, budget, fresh, diagnostics) {
+    const { env, envId, alias, names = [] } = host;
     const failedChats = new Set(),
       failedItems = new Set();
     let directoryIncomplete = false;
-    // A hung Bot must lose its own slot before the whole host times out.
-    const cutoff = Date.now() + Math.floor(limit * 0.8);
-    async function readSource(args, deadline = cutoff) {
+    function record(source, error) {
+      const code = error ? errorCode(error, "failed") : "incomplete";
+      const { failures, sources } = diagnostics;
+      failures[code] = (failures[code] || 0) + 1;
+      sources[source] = (sources[source] || 0) + 1;
+    }
+    async function readSource(args, deadline = budget.cutoff) {
       signal.throwIfAborted();
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw cliError("cliTimeout");
@@ -385,7 +479,7 @@ export function collector(
         control.abort();
       }
     }
-    async function paged(field, args, deadline = cutoff, bot) {
+    async function paged(field, args, deadline = budget.cutoff, bot) {
       const values = new Map(),
         cursors = new Set();
       let cursor,
@@ -441,7 +535,7 @@ export function collector(
       } catch (error) {
         signal.throwIfAborted();
         if (!cursors.size) throw error;
-        partial = true;
+        return { [field]: [...values.values()], partial: true, error };
       }
       return { [field]: [...values.values()], partial };
     }
@@ -462,26 +556,18 @@ export function collector(
             if (JSON.parse(key)[0] === envId && !present.has(key)) map.delete(key);
       }
       // Limit actual child processes, including cold item lookups.
-      const start = startIndex.get(envId) || 0;
-      const count = roster.length * 2;
+      const queue = botQueue(host, bots, fresh);
+      const count = queue.length;
+      budget.extend(count);
       let cursor = 0;
       async function next() {
         while (cursor < count) {
           signal.throwIfAborted();
-          const task = cursor++,
-            index = (start + (task >> 1)) % roster.length,
-            b = roster[index];
-          const key = identity(envId, b);
-          const items = task % 2 === 1;
+          const deadline = budget.deadline(count - cursor);
+          const { bot: b, items, key } = queue[cursor++];
           const failed = items ? failedItems : failedChats;
-          // Reserve time for later waves. Rotate after failures so a long
-          // roster cannot strand the same tail across consecutive polls.
-          const now = Date.now();
-          const waves = Math.min(4, Math.ceil((count - task) / 4));
-          const deadline = now + Math.floor((cutoff - now) / waves);
           try {
             const bot = "--bot=" + b.name;
-            const saved = items && !fresh && cache.get(key);
             if (!items) {
               const page = await readSource(["bot", "chats", bot], deadline);
               if (
@@ -490,34 +576,38 @@ export function collector(
                 (page.bot != null && page.bot !== b.name)
               )
                 throw cliError("cliWrong");
-              if (incompleteSource(page)) failed.add(b.name);
-              bots[index].chats = page.chats;
-            } else if (saved && now - saved.at < 10000) {
-              bots[index].items = saved.items;
+              if (incompleteSource(page)) {
+                failed.add(b.name);
+                record("chats");
+              }
+              b.chats = page.chats;
             } else {
               cache.delete(key);
               const page = await paged(
                 "items",
                 ["bot", "item", "list", bot],
                 deadline,
-                bots[index],
+                b,
               );
               signal.throwIfAborted();
-              bots[index].items = page.items;
-              if (page.partial) failed.add(b.name);
-              else cache.set(key, { items: page.items, at: Date.now() });
+              b.items = page.items;
+              if (page.partial) {
+                failed.add(b.name);
+                record("items", page.error);
+              } else cache.set(key, { items: page.items, at: Date.now() });
             }
-          } catch {
+          } catch (error) {
             signal.throwIfAborted();
             failed.add(b.name);
+            record(items ? "items" : "chats", error);
           }
-          if (items) retainRequests(key, bots[index], failed.has(b.name));
+          if (items) retainRequests(key, b, failed.has(b.name));
         }
       }
-      await Promise.all(Array.from({ length: Math.min(4, count) }, next));
+      await Promise.all(Array.from({ length: Math.min(concurrency, count) }, next));
       signal.throwIfAborted();
       if (failedChats.size || failedItems.size)
-        startIndex.set(envId, (start + 1) % roster.length);
+        startIndex.set(envId, ((startIndex.get(envId) || 0) + 1) % roster.length);
       for (const b of bots) b.chatsFailed = failedChats.has(b.name);
       return bots;
     }
@@ -551,11 +641,11 @@ export function collector(
         return;
       const prior = catalogs.get(envId);
       if (prior && Date.now() - prior.at < 30000) return prior;
-      const budget = Math.min(env === "local" ? 800 : 1800, cutoff - Date.now());
-      if (budget <= 0) return prior;
+      const duration = Math.min(env === "local" ? 800 : 1800, budget.cutoff - Date.now());
+      if (duration <= 0) return prior;
       const stop = new AbortController();
       const token = AbortSignal.any([signal, stop.signal]);
-      const timer = setTimeout(() => stop.abort(), budget);
+      const timer = setTimeout(() => stop.abort(), duration);
       let result = prior;
       try {
         const load = async () => {
@@ -584,9 +674,17 @@ export function collector(
       catalog,
     ]);
     signal.throwIfAborted();
-    const errors = [work, agents, directory, workers]
-      .filter((x) => x.status === "rejected")
-      .map((x) => errorCode(x.reason));
+    const errors = [];
+    for (const [source, result] of Object.entries({ worktrees: work, agents, directory, workers })) {
+      if (result.status === "rejected") {
+        record(source, result.reason);
+        errors.push(errorCode(result.reason));
+      } else if (result === directory) {
+        if (directoryIncomplete) record(source);
+      } else if (result.value && incompleteSource(result.value)) {
+        record(source, result === workers ? result.value.error : undefined);
+      }
+    }
     if ([work, agents, directory].every((x) => x.status === "rejected"))
       throw cliError(errors[0]);
     const ps = work.value || { worktrees: [] };
@@ -601,6 +699,11 @@ export function collector(
       incompleteSource(ps) ||
       incompleteSource(a);
     const alerts = [];
+    for (const bot of bots) {
+      if (bot.conflicts.length || !failedItems.has(bot.name)) continue;
+      const count = unresolved.get(identity(envId, bot))?.conflicts;
+      if (count) alerts.push({ name: bot.name, conflict: true, input: { count, text: "" } });
+    }
     const rows = assemble(
       env,
       ps,
@@ -629,15 +732,17 @@ export function collector(
       envId,
       alias,
       settings(),
-      Math.min(200, cutoff + Math.floor(limit * 0.15) - Date.now()),
+      Math.min(200, budget.cutoff + Math.floor(budget.reserve * 0.75) - Date.now()),
       // Keep locally assigned portraits for chats retained during directory outages.
       directoryPartial ? [...names.map(name => ({ name })), ...bots] : bots,
     );
+    diagnostics.unverifiedRows = rows.filter(r => r.stale || r.statusUnknown).length;
     return {
       env,
       envId,
       online: true,
       errors,
+      diagnostics,
       directoryFailed: directory.status === "rejected",
       directoryIncomplete,
       statusPartial,
@@ -650,7 +755,7 @@ export function collector(
         rosterPartial ||
         failedItems.size ||
         statusPartial ||
-        rows.some((r) => r.stale || r.statusUnknown) ||
+        diagnostics.unverifiedRows ||
         w?.partial
       ),
       failedChats: [...failedChats],
@@ -666,6 +771,7 @@ export function collector(
   }
   function cancel(envId) {
     startIndex.delete(envId);
+    nextBatch.delete(envId);
     catalogs.delete(envId);
     loadAvatars.cancel(envId);
     const job = pending.get(envId);
@@ -674,25 +780,23 @@ export function collector(
     for (const key of cache.keys())
       if (JSON.parse(key)[0] === envId) cache.delete(key);
   }
-  function poll(target, fresh = false) {
+  function poll(target, mode = false) {
     if (lifetime.signal.aborted) return;
     const host =
       typeof target === "string" ? { env: target, envId: target } : target;
     const { env, envId } = host;
     const existing = pending.get(envId);
     if (existing) {
-      if (fresh === true) existing.again = true;
+      if (mode === true) existing.again = true;
+      else if (mode === "event") existing.again ??= "event";
       return existing.promise;
     }
     const control = new AbortController(),
       job = { control };
     pending.set(envId, job);
-    const limit =
-      env === "local" ? (timeout ?? 5500) : (remoteTimeout ?? timeout ?? 12000);
-    const timer = setTimeout(
-      () => control.abort(cliError("cliTimeout")),
-      limit,
-    );
+    const local = env === "local";
+    const budget = pollBudget(local, platform, local ? timeout : remoteTimeout ?? timeout, control);
+    const diagnostics = { failures: {}, sources: {} };
     const aborted = new Promise((_, reject) =>
       control.signal.addEventListener(
         "abort",
@@ -701,25 +805,26 @@ export function collector(
       ),
     );
     job.promise = Promise.race([
-      collect(host, control.signal, limit, fresh === true),
+      collect(host, control.signal, budget, mode === true, diagnostics),
       aborted,
     ])
-      .catch((e) => ({
-        env,
-        envId,
-        online: false,
-        error: errorCode(e),
-        errors: [errorCode(e)],
-      }))
+      .catch((e) => {
+        const error = errorCode(e);
+        if (!Object.keys(diagnostics.failures).length) {
+          diagnostics.failures[error] = 1;
+          diagnostics.sources.host = 1;
+        }
+        return { env, envId, online: false, error, errors: [error], diagnostics };
+      })
       .then((result) => {
         if (pending.get(envId) === job) return emit(result);
       })
       .finally(() => {
-        clearTimeout(timer);
+        budget.clear();
         control.abort();
         if (pending.get(envId) === job) {
           pending.delete(envId);
-          if (job.again) return poll(host, true);
+          if (job.again) return poll(host, job.again);
         }
       });
     return job.promise;

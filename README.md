@@ -210,6 +210,8 @@ For the full capability list, local storage lifecycle, network boundaries, and v
 
 - **Why don't I see a machine dropdown?**
   It hides automatically when only your local machine is connected. Once you pair another machine in Orca, it appears automatically.
+- **Why is a session temporarily read-only?**
+  Bot Hub keeps the last known status while it retries a slow refresh. Select **Refresh** to check all bots and their items now. You’ll see a warning if a machine goes offline, the bot list is unavailable, the CLI reports an error, or repeated failures leave sessions out of date. Questions without a matching chat or Home always appear in a warning.
 - **Where do avatars come from?**
   Your uploaded pictures, emoji and chosen mascots take priority. If a portrait is missing or unavailable, Bot Hub picks one of Orca’s 19 current mascots and a soft background color. The same bot on the same machine keeps its look across refreshes and restarts. Without local artwork, you’ll see the rounded Bot icon.
 - **Why does a paired bot show a mascot instead of its own picture?**
