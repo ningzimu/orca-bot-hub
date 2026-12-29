@@ -6,7 +6,7 @@
   "author": {
     "name": "ningzimu"
   },
-  "version": "0.1.6",
+  "version": "0.1.7",
   "execution": "trusted-worker",
   "pluginApi": 1,
   "engines": {

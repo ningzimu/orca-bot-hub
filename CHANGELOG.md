@@ -4,6 +4,15 @@ All notable changes to **Bot Hub for Orca** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.7] - 2026-12-29
+
+### Changed
+- Bot Hub allows more time for refreshes on machines with many bots, especially on Windows. Background item checks run in batches and prioritize pending requests. Selecting Refresh checks every bot right away.
+- Occasional timeouts no longer show a banner when you can still use the dashboard. Offline machines, missing bot lists, CLI errors, unassigned requests and persistent gaps still trigger warnings.
+
+### Fixed
+- Incomplete refreshes keep known requests visible and protect active chats from being closed or resumed. Cancelled turns no longer trigger a delayed completion notification.
+
 ## [0.1.6] - 2026-12-28
 
 ### Changed
