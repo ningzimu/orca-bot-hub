@@ -10,7 +10,9 @@ import {
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { createAvatarLoader, createProjectCatalog } from "./avatars.mjs";
-import { assemble, closeBlocked, itemId, ownerConflict, requestsInput } from "./model.mjs";
+import {
+  assemble, closeBlocked, dispatchTargets, itemId, ownerConflict, requestsInput, sessionId,
+} from "./model.mjs";
 import { messages } from "./i18n.mjs";
 export { createAvatarLoader };
 const exec = promisify(execFile);
@@ -424,14 +426,42 @@ export function collector(
     (typeof bot.id === "string" && bot.id.trim()) || Number.isSafeInteger(bot.id)
       ? [envId, "id", bot.id] : [envId, "name", bot.name],
   );
-  const version = item => Number(item.version ?? -1);
+  function version({ version: value }) {
+    if (typeof value === "string" && /^\d+$/.test(value)) value = Number(value);
+    return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  }
+  function compareVersions(a, b) {
+    const left = version(a), right = version(b);
+    return left != null && right != null ? left - right : 0;
+  }
+  const unsettled = link => link?.kind === "dispatch" && link.settledAt == null;
   // The same precedence applies within a page walk and across incomplete
   // polls. Keep a question first, then evidence of an unsettled dispatch.
   function signalPriority(i) {
     if (requestsInput(i)) return 2;
     if (i.closedAt != null || !["working", "in_progress"].includes(i.status) ||
         !Array.isArray(i.links)) return 0;
-    return i.links.some(l => l?.kind === "dispatch" && l.settledAt == null) ? 1 : 0;
+    return i.links.some(unsettled) ? 1 : 0;
+  }
+  function mergeSignals(a, b) {
+    const first = signalPriority(a), second = signalPriority(b);
+    if (!first || first !== second) return second > first ? b : a;
+    // An overlapping copy cannot supply a missing revision by inference.
+    if (version(a) != null && version(b) == null) [a, b] = [b, a];
+    if (first !== 1) return a;
+    const targets = item => item[dispatchTargets] ?? [sessionId(item.chat?.id ?? item.chatId)];
+    const ids = new Set([...targets(a), ...targets(b)]);
+    if (ids.size > 1) return { ...a, [dispatchTargets]: ids };
+    // The same ref may have a new latest worker. Keep both observations
+    // without accumulating duplicate links on repeated partial walks.
+    const links = new Map();
+    for (const link of [...a.links, ...b.links]) {
+      if (!unsettled(link)) continue;
+      const key = JSON.stringify([link.ref, link.latest, link.state, link.terminalState]);
+      const old = links.get(key);
+      if (!old || (link.startedAt ?? Infinity) < (old.startedAt ?? Infinity)) links.set(key, link);
+    }
+    return { ...a, links: [...links.values()] };
   }
   function retainRequests(key, bot, partial) {
     const prior = partial ? unresolved.get(key) : null;
@@ -446,10 +476,10 @@ export function collector(
         const current = bot.items[index];
         // A complete legacy list may have no versions. After a conflicting
         // read even those signals need a complete walk or a newer revision.
-        if (version(current) > version(i)) continue;
-        if (version(current) < version(i) ||
-            ((i.version != null || prior.partial) && signalPriority(i) > signalPriority(current)))
-          bot.items[index] = i;
+        const order = compareVersions(current, i);
+        if (order < 0) bot.items[index] = i;
+        else if (!order && (current.version != null || i.version != null || prior.partial))
+          bot.items[index] = mergeSignals(current, i);
       }
     }
     const requests = bot.items.filter(signalPriority);
@@ -586,15 +616,13 @@ export function collector(
           if (isDeepStrictEqual(previous, row)) continue;
           // Only two comparable versions establish which copy wins.
           // Ambiguous overlap cannot clear a request or authorize a send.
-          if (bot && row.version != null && previous.version != null) {
-            if (version(row) > version(previous)) {
-              values.set(id, row);
-              continue;
-            }
-            if (version(row) < version(previous)) continue;
+          const order = bot && compareVersions(row, previous);
+          if (order) {
+            if (order > 0) values.set(id, row);
+            continue;
           }
           partial = true;
-          if (bot && signalPriority(row) > signalPriority(previous)) values.set(id, row);
+          if (bot) values.set(id, mergeSignals(previous, row));
         }
         cursor = page.nextCursor;
         const continuing = typeof cursor === "string" && cursor.trim() !== "";

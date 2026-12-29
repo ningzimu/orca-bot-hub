@@ -3171,3 +3171,114 @@ test("R3-P1-3 a cancelled or superseded completion cannot consume the next reque
     assert.deepEqual(f.notices().map(n => n.title), ["A · 待拍板"]);
   }
 });
+
+test("R4 a versioned first page cannot resolve a conflicting request without a comparable revision", async t => {
+  for (const version of [undefined, null, "", " ", false, "invalid"]) {
+    let mode = "conflict";
+    const item = { number: 7, chatId: side.id };
+    const f = setup(t, { intercept(_, args) {
+      if (args[1] !== "item") return;
+      if (mode === "overlap") return { partial: true, items: [{ ...item, status: "needs_you", version: 1 }] };
+      if (!args.includes("--cursor=tail")) return {
+        items: [{ ...item, status: "done", version: 2 }], nextCursor: "tail",
+      };
+      if (mode === "timeout") throw Object.assign(Error(), { code: "cliTimeout" });
+      return { items: mode === "complete" ? [] : [{ ...item, status: "needs_you", version }] };
+    } });
+    await flush();
+    assert.equal(f.row().input?.count, 1);
+    mode = "timeout";
+    await f.refresh();
+    await assertCloseProtected(f);
+    assert.equal(f.row().bucket, "needs_you");
+    assert.equal(f.row().input?.count, 1);
+    mode = "overlap";
+    await f.refresh();
+    mode = "timeout";
+    await f.refresh();
+    assert.equal(f.row().input?.count, 1);
+    mode = "complete";
+    await f.refresh();
+    assert.ok(!f.rpc.state().incomplete && !f.row().input && !f.row().closeBlocked);
+  }
+});
+
+test("R4 tied working copies preserve a live successor in either page order and across a missing tail", async t => {
+  for (const reverse of [false, true]) {
+    const item = { number: 7, version: 2, chatId: side.id, status: "working" };
+    const previous = { ...item, links: [{ kind: "dispatch", ref: "old" }] };
+    const renewed = { ...item, links: [{ kind: "dispatch", ref: "old", latest: "new" }] };
+    let mode = "conflict";
+    const f = setup(t, { intercept(_, args) {
+      if (args[1] === "worker-list") return { workers: [
+        { dispatchId: "old", state: "succeeded" }, { dispatchId: "new", liveness: "live" },
+      ] };
+      if (args[1] !== "item") return;
+      if (mode === "complete") return { items: [previous] };
+      if (!args.includes("--cursor=tail")) return {
+        items: [mode === "conflict" && reverse ? renewed : previous], nextCursor: "tail",
+      };
+      if (mode === "timeout") throw Object.assign(Error(), { code: "cliTimeout" });
+      return { items: [reverse ? previous : renewed] };
+    } });
+    await flush();
+    for (mode of ["conflict", "timeout"]) {
+      await f.refresh();
+      assert.equal(f.row().bucket, "working");
+      assert.equal(f.row().openItems.length, 1);
+      assert.ok(f.rpc.state().incomplete && !f.row().canSend);
+      await assertCloseProtected(f);
+    }
+    mode = "complete";
+    await f.refresh();
+    assert.ok(!f.rpc.state().incomplete && !f.row().closeBlocked);
+
+    // Do not attribute the successor to the wrong chat on conflicting targets.
+    renewed.chatId = "other";
+    f.chats.push({ ...side, id: "other" });
+    for (mode of ["conflict", "timeout"]) {
+      await f.refresh();
+      for (const id of [side.id, "other"])
+        assert.ok(f.row(id).dispatchUnknown && f.row(id).closeBlocked && !f.row(id).canSend);
+    }
+  }
+});
+
+test("R4 explicit cancellation during a dispatch gap drops a pending completion without using cooldown", async t => {
+  for (const change of [{ state: "cancelled" }, { outcome: "cancellation" }, {}]) {
+    let mode = "complete";
+    const f = setup(t, {
+      chats: [{ ...side, state: "working" }],
+      intercept(_, args) {
+        if (args[1] !== "item") return;
+        if (mode === "timeout") throw Object.assign(Error(), { code: "cliTimeout" });
+        if (mode === "unknown") return { items: [
+          { number: 7, status: "working", chatId: side.id, links: [{ kind: "dispatch", ref: "missing" }] },
+        ] };
+      },
+    });
+    await flush();
+    mode = "timeout";
+    f.chats[0].state = "done";
+    await f.refresh();
+    const turn = f.row().turn;
+    mode = "unknown";
+    f.chats[0] = { ...side, ...change };
+    await f.refresh();
+    assert.ok(f.row().dispatchUnknown && f.row().closeBlocked);
+    assert.deepEqual(f.notices(), []);
+    mode = "complete";
+    f.chats[0] = { ...side };
+    await f.refresh();
+    await f.refresh();
+    assert.equal(f.row().turn, turn);
+    if (!change.state && !change.outcome) {
+      assert.deepEqual(f.notices().map(n => n.title), ["A · 完成"]);
+      continue;
+    }
+    assert.deepEqual(f.notices(), []);
+    f.chats[0].state = "needs_you";
+    await f.refresh();
+    assert.deepEqual(f.notices().map(n => n.title), ["A · 待拍板"]);
+  }
+});

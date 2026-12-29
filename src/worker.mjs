@@ -10,6 +10,7 @@ import {
 import { avatarReply } from "./avatars.mjs";
 import { closeChats } from "./close.mjs";
 import {
+  cancelled,
   canSettle,
   canSnooze,
   cleanupBlocked,
@@ -629,7 +630,15 @@ export function start(orca, run = cli) {
         if (!h.at) baselines.set(h, new Set());
         const baseline = baselines.get(h);
         for (const r of result.rows) {
-          if (keepPriorStatus(r) && !r.input && !r.executing) continue;
+          if (keepPriorStatus(r) && !r.input && !r.executing) {
+            // Cancellation invalidates a deferred notice even when we
+            // cannot advance the turn until a dispatch is verified.
+            if (!r.stale && cancelled(r)) {
+              const old = history.get(r.key);
+              if (old?.pendingNotice) old.pendingNotice = false;
+            }
+            continue;
+          }
           step(r, baseline && !baseline.has(r.key));
           baseline?.add(r.key);
         }

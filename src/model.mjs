@@ -18,12 +18,15 @@ export const sessionId = (id) =>
     : "";
 export const validChatId = (id) => /^\w[\w-]*$/.test(id);
 
+export const cancelled = r =>
+  /^(cancellation|cancelled|canceled)$/.test(r.outcome) ||
+  /^(cancellation|cancelled|canceled)$/.test(r.state);
+
 export function interrupted(r) {
   const msg = String(r.reply || "").trim();
   if (
     msg === "NO_REPLY" ||
-    /^(cancellation|cancelled|canceled)$/.test(r.outcome) ||
-    /^(cancellation|cancelled|canceled)$/.test(r.state) ||
+    cancelled(r) ||
     /^(working|running|in_progress|blocked|waiting|permission|needs_you|needs-you)$/.test(
       r.state,
     )
@@ -102,9 +105,7 @@ export function transition(r, old = {}, now = Date.now(), action) {
 
 function visibleReply(r) {
   const message = String(r.reply ?? "").trim();
-  if (message === "NO_REPLY" ||
-      ["cancellation", "cancelled", "canceled"].includes(r.outcome) ||
-      ["cancellation", "cancelled", "canceled"].includes(r.state)) return null;
+  if (message === "NO_REPLY" || cancelled(r)) return null;
   return message;
 }
 function visibleCompletion(r, message = visibleReply(r)) {
@@ -249,6 +250,14 @@ function inputSummary(items) {
   };
 }
 
+// Internal marker for ambiguous routing. Never trust a CLI field for it.
+export const dispatchTargets = Symbol();
+
+function lockDispatch(row) {
+  row.dispatchUnknown = row.statusUnknown = true;
+  row.canSend = false;
+}
+
 // Called once per bot on one host. Never infer an execution link from a
 // shared workspace, chat title or bot name.
 function attachSignals(bot, chats, dispatches, linked, alerts, itemOwners, workersIncomplete) {
@@ -259,6 +268,14 @@ function attachSignals(bot, chats, dispatches, linked, alerts, itemOwners, worke
   for (const i of bot.items) {
     if (ownerConflict(bot, i)) {
       if (requestsInput(i)) conflicts.push(i);
+      continue;
+    }
+    if (i[dispatchTargets]) {
+      for (const id of i[dispatchTargets]) {
+        if (id) itemOwners.set(id, bot.name);
+        const row = chats.get(id) ?? home;
+        if (row) lockDispatch(row);
+      }
       continue;
     }
     // Closed items still prove Bot attribution. They never supply a
@@ -293,10 +310,7 @@ function attachSignals(bot, chats, dispatches, linked, alerts, itemOwners, worke
       // its latest worker, even if the original dispatch reported failure.
       const finished = worker ? finishedWorker(worker) :
         link.latest == null && finishedWorker(link);
-      if (workersIncomplete || (!running && !finished)) {
-        row.dispatchUnknown = row.statusUnknown = true;
-        row.canSend = false;
-      }
+      if (workersIncomplete || (!running && !finished)) lockDispatch(row);
       if (!running) continue;
       if (worker) linked.add(worker);
       const since = link.startedAt || i.updatedAt || i.createdAt;
