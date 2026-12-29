@@ -1199,7 +1199,9 @@ function exercise() {
     if (document.querySelectorAll(".lawn .pawn").length !== 5) result.filterErrors++;
     document.querySelector('[data-tree-status="idle"]').click();
   }
-  const gap = { hosts: [{ ...hosts[0], partial: true }], ...sessionSummary(bots.slice(0, 6)), incomplete: true };
+  savingFilters = 0;
+  const gap = { hosts: [{ ...hosts[0], partial: true }], ...sessionSummary(bots.slice(0, 6)),
+    filters: { scope: "all", host: "all" }, incomplete: true };
   for (const tab of buttons) {
     tab.click();
     render(gap);
@@ -1210,8 +1212,25 @@ function exercise() {
     if (!banner || banner.textContent !== warning || !banner.clientHeight ||
         banner.scrollWidth > banner.clientWidth || document.documentElement.scrollWidth > innerWidth)
       result.clipped++;
-    render(gap);
-    if (document.querySelector('main > [role="alert"]')) result.auditErrors++;
+    const live = document.querySelector("#live");
+    const main = document.querySelector("main");
+    const working = { ...bots[0], bucket: "working" };
+    for (const flag of ["stale", "statusUnknown"]) {
+      render({ ...gap, ...sessionSummary([{ ...working, offline: true, [flag]: true }]) });
+      if (main.querySelector('[role="alert"], .tree-group .online') ||
+          live.classList.contains("online") || live.title !== ui.verifying ||
+          !main.innerHTML.includes(ui.unverified) || main.innerHTML.includes(ui.offline))
+        result.auditErrors++;
+      if (document.documentElement.scrollWidth > innerWidth) result.clipped++;
+    }
+    render({ hosts: [{ ...hosts[0], online: false, error: ui.unreachable }],
+      ...sessionSummary([{ ...working, offline: true, stale: true }]) });
+    if (live.classList.contains("online") || live.title !== ui.offline ||
+        !main.innerHTML.includes(ui.offline)) result.auditErrors++;
+    render({ hosts: [hosts[0]], ...sessionSummary([working]) });
+    if (!live.classList.contains("online") || live.title !== ui.online ||
+        main.innerHTML.includes(ui.unverified) || main.innerHTML.includes(ui.offline))
+      result.auditErrors++;
   }
   render({ hosts: [{ env: "local", names: [], online: false }],
     rows: [], cliMissing: true, incomplete: true });

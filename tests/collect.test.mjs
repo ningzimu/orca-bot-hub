@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as flush } from "node:timers/promises";
-import { collector, createAvatarLoader } from "../src/collect.mjs";
+import { EventEmitter } from "node:events";
+import { cli, collector, createAvatarLoader } from "../src/collect.mjs";
 
 const empty = {
   worktrees: [],
@@ -381,6 +382,7 @@ test("in-flight events coalesce and never downgrade a queued manual refresh", as
   assert.equal(directory, 2);
   releases.shift()();
   await read;
+  await flush(); // The queued manual round settles independently.
   assert.equal(items, 2);
   assert.equal(directory, 2);
 });
@@ -486,5 +488,165 @@ test("A-P0-1 only confirmed removal or replacement forgets unanswered requests",
       bots = [{ id:"a", name:"Atlas" }];
     }
     assert.ok(!(await poll("local")).rows[0].input);
+  }
+});
+
+async function timedPoll(t, poll, target = "local", mode = true, max = 20500) {
+  let result;
+  const read = poll(target, mode).then(h => { result = h; });
+  await flush();
+  for (let elapsed = 0; !result && elapsed < max; elapsed += 50) {
+    t.mock.timers.tick(50);
+    await flush();
+  }
+  assert.ok(result, "poll must settle inside its host budget");
+  await read;
+  return result;
+}
+
+test("R2 P0-1 a priority bot can reach a request beyond its initial wave on every poll", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const bots = roster(14);
+  const host = { env: "local", envId: "local", rows: [{ isBot: true, name: "Bot0", bucket: "needs_you" }] };
+  const poll = collector(async (_, args) => {
+    if (args[1] === "item" && args.includes("--bot=Bot0")) {
+      await new Promise(resolve => setTimeout(resolve, 700));
+      if (!args.includes("--cursor=next")) return { items: [], nextCursor: "next" };
+      return { items: [{ number: 5, status: "needs_you" }] };
+    }
+    return { ...empty, bots, chats: [{ id: args.at(-1), home: true }] };
+  }, h => h, undefined, undefined, () => ({ preferCustomAvatar: false }), "linux");
+  t.after(() => poll.dispose());
+  const totals = [];
+  for (let i = 0; i < 20; i++) {
+    const h = await timedPoll(t, poll, host);
+    totals.push(h.rows.find(r => r.name === "Bot0")?.input?.count || 0);
+  }
+  assert.deepEqual(totals, Array(20).fill(1));
+});
+
+for (const rotate of [false, true])
+  test("R2 P1-1 stable debt reaches all 50 bots despite roster rotation " + rotate, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+    const bots = roster(50).map((b, i) => ({ ...b, id: "id" + i }));
+    const coverage = new Set();
+    const poll = collector(async (_, args) => {
+      if (args.at(-1).startsWith("--bot=")) {
+        await new Promise(resolve => setTimeout(resolve, 1400));
+        coverage.add(args[1] + args.at(-1));
+      }
+      return { ...empty, bots };
+    }, h => h, undefined, undefined, () => ({ preferCustomAvatar: false }), "win32");
+    t.after(() => poll.dispose());
+    for (let i = 0; i < 3; i++) {
+      const h = await timedPoll(t, poll);
+      assert.ok(h.online && h.partial);
+      if (rotate) bots.unshift(bots.pop());
+    }
+    assert.equal(coverage.size, 100);
+  });
+
+test("R2 P1-2 a warm cache that expires during the queue cannot be published as current", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  let slow = false;
+  const poll = collector(async (_, args) => {
+    if (slow && args[1] === "chats") await new Promise(resolve => setTimeout(resolve, 1200));
+    return { ...empty, bots: roster(16), chats: [{ id: args.at(-1), home: true }],
+      items: [{ uid: "q", status: slow ? "needs_you" : "planned", title: slow ? "new" : "expired" }] };
+  }, h => h, undefined, undefined, () => ({ preferCustomAvatar: false }), "win32");
+  t.after(() => poll.dispose());
+  await poll("local");
+  t.mock.timers.tick(9000);
+  slow = true;
+  const h = await timedPoll(t, poll, "local", false);
+  assert.equal(h.rows.filter(r => r.input).length, 16);
+  assert.doesNotMatch(JSON.stringify(h.rows), /expired/);
+});
+
+test("R2 P1-3 canceled reads hold their slots until the delayed process exit", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  let active = 0, peak = 0;
+  const poll = collector(async (_, args, signal) => {
+    if (args.at(-1).startsWith("--bot=")) {
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => signal.addEventListener("abort", () => setTimeout(resolve, 100)));
+      active--;
+    }
+    return { ...empty, bots: roster(12) };
+  }, h => h, undefined, undefined, () => ({ preferCustomAvatar: false }), "win32");
+  t.after(() => poll.dispose());
+  for (let i = 0; i < 2; i++) assert.ok((await timedPoll(t, poll)).partial);
+  t.mock.timers.tick(100);
+  await flush();
+  assert.equal(active, 0);
+  assert.equal(peak, 4);
+});
+
+test("R2 P1-4 a continuous event stream settles each completed poll independently", async t => {
+  let published = 0, settled = 0;
+  const gates = [];
+  const poll = collector(async (_, args) => {
+    if (args[0] === "bot" && args[1] === "list") await new Promise(resolve => gates.push(resolve));
+    return empty;
+  }, () => published++);
+  t.after(() => poll.dispose());
+  const done = [];
+  poll("local");
+  for (let i = 0; i < 100; i++) {
+    poll("local", "event").then(() => settled++);
+    gates.shift()();
+    await flush();
+    done.push(settled);
+  }
+  assert.equal(published, 100);
+  assert.deepEqual(done, Array.from({ length: 100 }, (_, i) => i + 1));
+});
+
+test("R2 P0-1 deep backlogs advance across the host cap without caching a skipped prefix", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  let slow = true, calls = 0;
+  const poll = collector(async (_, args) => {
+    if (args[1] !== "item") return { ...empty, bots: roster(1), chats: [{ id: "home", home: true }] };
+    calls++;
+    const n = Number(args.find(a => a.startsWith("--cursor="))?.slice(9) || 1);
+    if (slow) await new Promise(resolve => setTimeout(resolve, 900));
+    return n < 27 ? { items: [], nextCursor: String(n + 1) } :
+      { items: slow ? [{ number: 27, status: "needs_you" }] : [] };
+  }, h => h, undefined, undefined, () => ({ preferCustomAvatar: false }), "linux");
+  t.after(() => poll.dispose());
+  const first = await timedPoll(t, poll);
+  assert.ok(first.partial && !first.rows[0].input);
+  const second = await timedPoll(t, poll, "local", false);
+  assert.ok(second.partial && second.rows[0].input);
+  slow = false;
+  calls = 0;
+  const third = await timedPoll(t, poll, "local", false);
+  assert.equal(calls, 27);
+  assert.ok(!third.partial && !third.rows[0].input);
+});
+
+test("R2 P1-3 an early execFile rejection retains its slot until close or the cleanup deadline", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const closes of [true, false]) {
+    const child = Object.assign(new EventEmitter(), { pid: 1 });
+    const exec = cli(process.execPath, (_, args, { signal }) => {
+      const operation = new Promise((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)));
+      return Object.assign(operation, { child });
+    });
+    const controller = new AbortController();
+    let error;
+    const pending = exec("local", ["bot", "chats", "--bot=A"], controller.signal)
+      .catch(e => { error = e; });
+    controller.abort();
+    await flush();
+    t.mock.timers.tick(100);
+    await flush();
+    assert.equal(error, undefined);
+    if (closes) child.emit("close");
+    else t.mock.timers.tick(150);
+    await pending;
+    assert.equal(error.code, "cliTimeout");
+    assert.equal(child.listenerCount("close"), 0);
   }
 });

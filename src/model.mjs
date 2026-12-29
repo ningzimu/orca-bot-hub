@@ -205,6 +205,14 @@ export function ownerConflict(bot, item) {
   return bot.id != null && owner != null && owner !== bot.id;
 }
 
+export function itemId(item) {
+  const valid = id => typeof id === "string" ? id.trim() :
+    Number.isSafeInteger(id) ? String(id) : "";
+  const n = item?.number;
+  const number = (Number.isSafeInteger(n) && n >= 0) || (typeof n === "string" && /^\d+$/.test(n));
+  return valid(item?.uid) || (number && String(n)) || valid(item?.id);
+}
+
 function inputSummary(items) {
   const time = (i) => i.updatedAt || i.lastActivityAt || i.createdAt || 0;
   const latest = items.reduce((a, b) => time(b) > time(a) ? b : a);
@@ -217,7 +225,7 @@ function inputSummary(items) {
     updated: time(latest),
     // Detect changes to any request without exposing the item's full history.
     digest: hash(items.map((i) => hash([
-      i.uid ?? i.id ?? i.number, i.version, i.lastEventId, i.title, i.question,
+      itemId(i), i.version, i.lastEventId, i.title, i.question,
       i.description ?? i.descriptionSnippet, time(i),
     ])).sort()),
   };
@@ -228,6 +236,8 @@ function inputSummary(items) {
 function attachSignals(bot, chats, dispatches, linked, alerts, itemOwners) {
   const home = [...chats.values()].find((r) => r.ownerHome);
   const requests = new Map(), conflicts = [...(bot.conflicts || [])];
+  // A list that aged out during this poll can still prevent misattribution.
+  for (const id of bot.itemChatIds || []) itemOwners.set(sessionId(id), bot.name);
   for (const i of bot.items) {
     if (ownerConflict(bot, i)) {
       if (requestsInput(i)) conflicts.push(i);
@@ -260,6 +270,7 @@ function attachSignals(bot, chats, dispatches, linked, alerts, itemOwners) {
     for (const link of Array.isArray(i.links) ? i.links : []) {
       if (link?.kind !== "dispatch" || link.settledAt != null) continue;
       const worker = dispatches.get(link.latest ?? link.ref);
+      if (!worker && !link.state) row.dispatchUnknown = true;
       if (worker ? !liveWorker(worker) :
           !["working", "running", "in_progress"].includes(link.state)) continue;
       if (worker) linked.add(worker);
@@ -512,14 +523,16 @@ export function assemble(
     for (const c of open) {
       const ambiguous = !c.home && (!c.title || duplicates.has(c.title));
       const id = sessionId(c.id);
-      chats.set(id, chat(
+      const row = chat(
         id,
         b.name,
         { ...c, ownerHome: c === owner },
         true,
         ambiguous ? id.slice(0, 8) : undefined,
         b.chatsFailed,
-      ));
+      );
+      if (b.id != null) row.botId = b.id;
+      chats.set(id, row);
     }
     attachSignals(b, chats, dispatches, linked, alerts, itemOwners);
   }

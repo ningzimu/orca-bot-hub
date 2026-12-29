@@ -1668,3 +1668,29 @@ test("B-P2-3 blank names and dark colors still yield a legible project badge", (
   assert.match(html(), /project-badge edge .*#101010.*<b>D<\/b>/s);
   assert.equal(run('projectName({name:" "})'), messages["zh-CN"].project);
 });
+
+test("R2 P2-1 online cached rows are unverified, offline labels and time follow the selected host", () => {
+  const { run, html } = inboxContext();
+  run(`
+    model.hosts = [{ env:"local", names:["N0"], online:true, partial:true, at:10000 },
+      { env:"paired", names:["N1"], online:false, error:"Unavailable", at:4000 }];
+    model.rows = [{ ...model.rows[0], home:true, stale:true, offline:true, bucket:"working" },
+      { ...model.rows[0], name:"N1", key:"remote", env:"paired", offline:true }];
+    env="local";render(model);
+  `);
+  for (const mode of ["INBOX", "TREE", "COURTYARD"]) {
+    run("mode=" + mode + ";render()");
+    assert.doesNotMatch(html(), /离线/);
+    assert.ok(html().includes(messages["zh-CN"].unverified), mode);
+    assert.notEqual(run("$('#live').className"), "online");
+  }
+  run('env="";mode=INBOX;render()');
+  assert.equal(run("$('#live').title"), messages["zh-CN"].barOffline);
+  assert.notEqual(run("$('#live').className"), "online");
+  run('env="paired";mode=INBOX;render()');
+  assert.match(html(), /离线/);
+  assert.notEqual(run("$('#live').className"), "online");
+  assert.match(run("$('#stamp').textContent"), /04$/);
+  run('env="local";model.hosts[0].partial=false;model.rows[0].stale=model.rows[0].offline=false;render()');
+  assert.equal(run("$('#live').className"), "online");
+});

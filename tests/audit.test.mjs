@@ -1760,7 +1760,7 @@ test("P1-02 a recovered roster replaces the inferred row and rechecks the Bot be
   await f.rpc.act({ ...row, op: "retry" });
   assert.deepEqual(
     f.calls.slice(before).map(({ args }) => args.slice(0, 2).join(" ")),
-    ["agent list", "bot chats", "agent send"],
+    ["agent list", "bot chats", "bot item", "agent send"],
   );
 });
 
@@ -2586,4 +2586,235 @@ test("A-P1-10 another Bot with a verified matching ID cannot erase a partial req
     assert.ok(state.rows.every(r => r.ownershipUnknown && !r.canSend));
     if (partial) await assertReadOnly(f, b);
   }
+});
+
+test("R2 P0-2 a debounced runtime change rechecks the affected bot before notifying or retrying", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  let state = "needs_you";
+  const f = setup(t, {
+    intercept(_, args) {
+      if (args[0] === "agent") return { agents: [{ orcaSessionId: side.id, kind: "chat", state }] };
+      if (args[0] !== "bot") return;
+      if (args[1] === "list") return { bots: [{ name: "A" }, { name: "B" }] };
+      if (args.at(-1) === "--bot=B") return { items: [], chats: [{ ...side, id: "other" }] };
+      if (args[1] === "item") return { items: state === "failed" ?
+        [{ uid: "q", chatId: side.id, status: "needs_you" }] : [] };
+    },
+  });
+  await flush();
+  f.calls.length = 0;
+  state = "failed";
+  f.events["agent.status.changed"]();
+  t.mock.timers.tick(350);
+  await flush();
+  await f.rpc.act({ ...f.row(), op: "retry" }).catch(() => {});
+  assert.equal(agentSends(f).length, 0);
+  assert.equal(f.row().bucket, "needs_you");
+  assert.equal(f.calls.filter(c => c.args[1] === "item" && c.args.at(-1) === "--bot=B").length, 0);
+  assert.ok(f.notices().every(n => !n.title.includes("中断")));
+});
+
+test("R2 P0-2 fresh paginated item preflight fences a retry on a previously interrupted chat", async t => {
+  let mode = "clear";
+  const f = setup(t, {
+    chats: [{ ...side, state: "failed" }],
+    intercept(_, args) {
+      if (args[0] === "agent") return { agents: [{ orcaSessionId: side.id, kind: "chat", state: "failed" }] };
+      if (args[1] !== "item" || mode === "clear") return;
+      if (mode === "error") throw Error("unavailable");
+      if (mode === "partial") return { items: [], partial: true };
+      if (!args.includes("--cursor=p2")) return { items: [], nextCursor: "p2" };
+      return { items: [{ number: 1, chatId: side.id, status: mode, links: [{ kind: "dispatch", state: "working" }] }] };
+    },
+  });
+  await flush();
+  const row = f.row();
+  for (mode of ["needs_you", "in_progress", "partial", "error"]) {
+    await assert.rejects(f.rpc.act({ ...row, op: "retry" }));
+    assert.equal(agentSends(f).length, 0);
+  }
+  mode = "clear";
+  await f.rpc.act({ ...row, op: "retry" });
+  assert.equal(agentSends(f).length, 1);
+});
+
+test("R2 P0-2 a dispatch remains protected during item timeouts until verified resolution", async t => {
+  let mode = "active";
+  const f = setup(t, {
+    chats: [{ ...side, state: "failed" }],
+    intercept(_, args) {
+      if (args[1] !== "item") return;
+      if (mode === "timeout") throw Object.assign(Error(), { code: "cliTimeout" });
+      return { items: mode === "active" ? [{ uid: "run", status: "working", chatId: side.id,
+        links: [{ kind: "dispatch", state: "working" }] }] : [], partial: mode === "gap" };
+    },
+  });
+  await flush();
+  for (mode of ["timeout", "gap", "timeout"]) {
+    await f.refresh();
+    assert.equal(f.row().bucket, "working");
+    assert.ok(f.row().closeBlocked && f.row().cleanupBlocked);
+    await assert.rejects(f.rpc.act({ ...f.row(), op: "retry" }));
+    assert.equal(f.notices().length, 0);
+  }
+  mode = "resolved";
+  await f.refresh();
+  assert.equal(f.row().bucket, "interrupted");
+  assert.equal(f.notices().length, 1);
+});
+
+test("R2 P0-3 host rename preserves orphan requests and consecutive gaps by machine ID", async t => {
+  let gap = false;
+  const f = setup(t, {
+    discovery: remote("stable"),
+    intercept(id, args) {
+      if (id !== "stable") return;
+      if (gap && args[0] === "bot" && args[1] === "list") return { bots: [], truncated: true };
+      if (args[1] === "item") return { items: [{ uid: "q", status: "needs_you", title: "Choose" }] };
+    },
+  });
+  await flush();
+  gap = true;
+  await f.refresh();
+  await f.refresh();
+  f.discovery = { environments: [{ id: "stable", name: "Renamed" }] };
+  await f.refresh();
+  const state = f.rpc.state();
+  assert.ok(state.unassignedInput);
+  assert.match(state.warning, /Renamed.*Choose/);
+  assert.equal(state.hosts.find(h => h.envId === "stable").diagnostics.consecutive, 3);
+  assert.ok(state.warning.includes(messages["zh-CN"].partial));
+});
+
+test("R2 P0-4 empty UIDs fall back to numbers and preserve distinct pending items across gaps", async t => {
+  let items = [1, 2].map(number => ({ uid: " ", number, status: "needs_you", chatId: side.id }));
+  const f = setup(t, { intercept(_, args) {
+    if (args[1] === "item") return { items, partial: items.length !== 2 };
+  } });
+  await flush();
+  assert.equal(f.row().input?.count, 2);
+  items = [{ number: 1, status: "done" }];
+  await f.refresh();
+  assert.deepEqual(f.row().openItems.map(i => i.number), [2]);
+  assert.equal(f.row().bucket, "needs_you");
+});
+
+test("R2 P0-4 unidentifiable and conflicting requests remain separate alerts outside sessions", async t => {
+  let mode = "invalid";
+  const f = setup(t, { intercept(_, args) {
+    if (args[0] === "bot" && args[1] === "list") return { bots: [{ name: "A", id: "a" }] };
+    if (args[1] === "item") return { items: mode === "invalid" ? [
+      { uid: "", status: "needs_you", owner: { botId: "b" }, title: "Foreign" },
+      { uid: " ", number: {}, status: "needs_you", chatId: side.id, title: "Unidentified" },
+    ] : [], partial: mode === "gap" };
+  } });
+  await flush();
+  for (mode of ["invalid", "gap"]) {
+    await f.refresh();
+    const state = f.rpc.state();
+    assert.ok(state.unassignedInput && state.incomplete);
+    assert.match(state.warning, /归属不一致/);
+    assert.match(state.warning, /标识/);
+    assert.doesNotMatch(state.warning, /Foreign|Unidentified/);
+    assert.equal(state.counts.needs_you, 0);
+  }
+  mode = "clear";
+  await f.refresh();
+  assert.equal(f.rpc.state().warning, "");
+});
+
+test("R2 P1-5 inferred names cannot dilute a failed directory's sole listed bot", async t => {
+  const f = setup(t, { intercept(_, args) {
+    if (args[0] === "worktree") return { worktrees: [
+      { botHome: true, bot: "Old", agents: [{ orcaSessionId: "ghost", kind: "chat", state: "done" }] },
+    ] };
+    if (args[1] === "chats") throw Object.assign(Error(), { code: "cliTimeout" });
+  } });
+  await flush();
+  await f.refresh();
+  await f.refresh();
+  assert.ok(f.rpc.state().hosts[0].names.includes("Old"));
+  assert.ok(f.rpc.state().warning.includes(messages["zh-CN"].partial));
+});
+
+test("R2 P1-5 changing settings language preserves the current machine's failure streak", async t => {
+  let language = "en";
+  const f = setup(t, {
+    readSettings: () => ({ language, includeRemoteEnvironments: false }),
+    intercept(_, args) {
+      if (args[0] === "agent") return { agents: [], partial: true };
+    },
+  });
+  await flush();
+  await f.refresh();
+  language = "zh-CN";
+  await f.configure();
+  await flush();
+  assert.equal(f.rpc.state().hosts[0].diagnostics.consecutive, 3);
+  assert.ok(f.rpc.state().warning.includes(messages[language].partial));
+  const tooltip = () => f.hostCalls.findLast(([op]) => op === "statusBar.update")[1].tooltip;
+  assert.ok(tooltip().includes(messages[language].verifying));
+  f.intercept = null;
+  await f.refresh();
+  assert.equal(f.rpc.state().hosts[0].diagnostics.consecutive, 0);
+  assert.ok(tooltip().includes(messages[language].online));
+});
+
+test("R2 P0-2 a linked dispatch without inline state requires verified worker liveness", async t => {
+  let mode = "clear";
+  const f = setup(t, {
+    chats: [{ ...side, state: "failed" }],
+    intercept(_, args) {
+      if (args[0] === "agent") return { agents: [{ orcaSessionId: side.id, kind: "chat", state: "failed" }] };
+      if (mode === "clear") return;
+      if (args[1] === "item") return { items: [{ number: 1, chatId: side.id, status: "working",
+        links: [{ kind: "dispatch", latest: "active" }] }] };
+      if (args[1] === "worker-list") {
+        if (mode === "gap") return { workers: [], partial: true };
+        if (!args.includes("--cursor=next")) return { workers: [], nextCursor: "next" };
+        return { workers: [{ dispatchId: "active", liveness: "live", state: mode }] };
+      }
+    },
+  });
+  await flush();
+  const row = f.row();
+  mode = "working";
+  await assert.rejects(f.rpc.act({ ...row, op: "retry" }));
+  assert.equal(agentSends(f).length, 0);
+  await f.refresh();
+  assert.equal(f.row().bucket, "working");
+  mode = "gap";
+  await f.refresh();
+  assert.equal(f.row().bucket, "working");
+  assert.ok(f.row().closeBlocked);
+  mode = "succeeded";
+  await f.refresh();
+  assert.equal(f.row().bucket, "interrupted");
+  await f.rpc.act({ ...f.row(), op: "retry" });
+  assert.equal(agentSends(f).length, 1);
+});
+
+test("R2 P0-2 an item timeout cannot suppress a confirmed runtime request or permit a premature retry", async t => {
+  let state = "working", gap = false;
+  const f = setup(t, {
+    intercept(_, args) {
+      if (args[0] === "agent") return { agents: [{ orcaSessionId: side.id, kind: "chat", state }] };
+      if (gap && args[1] === "item") throw Object.assign(Error(), { code: "cliTimeout" });
+    },
+  });
+  await flush();
+  state = "needs_you";
+  gap = true;
+  await f.refresh();
+  assert.equal(f.row().bucket, "needs_you");
+  assert.equal(f.notices().length, 1);
+  state = "failed";
+  await f.refresh();
+  assert.equal(f.row().bucket, "needs_you");
+  assert.ok(f.row().closeBlocked && !f.row().canSend);
+  await assert.rejects(f.rpc.act({ ...f.row(), op: "retry" }));
+  assert.equal(agentSends(f).length, 0);
+  gap = false;
+  await f.refresh();
+  assert.equal(f.row().bucket, "interrupted");
 });

@@ -58,6 +58,11 @@ const pairs = {
     "Needs you ({n}). Item owner mismatch. Check Orca Items.",
     "有 {n} 条待拍板，事项归属不一致，请核对 Orca 事项。",
   ],
+  unidentifiedInput: [
+    "Needs you ({n}). Missing item identifier. Check Orca Items.",
+    "有 {n} 条待拍板，缺少事项标识，请核对 Orca 事项。",
+  ],
+  verifying: ["Verifying sessions", "部分会话待核实"],
   missingHome: [
     "Needs you ({n}). Home chat unavailable. Check Orca Items.",
     "有 {n} 条待拍板，主聊暂不可用，请查看 Orca 事项。",

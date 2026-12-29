@@ -225,15 +225,25 @@ function mergeRows(host, result, history) {
   // claim that ID, even though each roster can still display its own items.
   const claims = new Map();
   for (const r of rows) {
+    const old = previous.get(r.key);
     if (r.isBot && !r.dispatching) {
       const other = claims.get(r.id);
       if (other && other.name !== r.name) {
         r.ownershipUnknown = other.ownershipUnknown = true;
         r.canSend = other.canSend = false;
       } else claims.set(r.id, r);
+      if (result.failedItems.includes(r.name) || r.dispatchUnknown) {
+        r.itemsUnknown = true;
+        r.canSend = false;
+        if (old && old.botId === r.botId && !r.input) {
+          // Neither an item timeout nor a partial page can end a known
+          // dispatch or turn a request into an actionable interruption.
+          if (old.executing) r.executing ??= old.executing;
+          if (old.bucket === "needs_you" && !old.input) r.statusUnknown = true;
+        }
+      }
     }
     if (!r.stale && !r.statusUnknown) continue;
-    const old = previous.get(r.key);
     if (r.input || r.executing) {
       // A verified signal remains visible even when navigation is unsafe.
       r.canSend = false;
@@ -269,7 +279,7 @@ function mergeRows(host, result, history) {
 
 // Advance once per completed host poll. Rendering, changing filters and
 // re-reading a snapshot cannot turn one slow poll into a persistent outage.
-function trackFailures(host, result) {
+function trackFailures(streaks, result, listed, failed) {
   const d = result.diagnostics;
   // Include cached rows restored by mergeRows, which the collector cannot see.
   let unknown = 0;
@@ -280,9 +290,10 @@ function trackFailures(host, result) {
   }
   const widespread = (count, total) => count >= 2 || (count > 0 && count === total);
   const affected = result.directoryFailed || result.directoryIncomplete ||
-    result.statusPartial || widespread(result.failedBots.length, result.names.length) ||
+    result.statusPartial || widespread(failed, listed) ||
     widespread(unknown, result.rows.length);
-  d.consecutive = affected ? (host.diagnostics?.consecutive || 0) + 1 : 0;
+  d.consecutive = affected ? (streaks.get(result.envId) || 0) + 1 : 0;
+  streaks.set(result.envId, d.consecutive);
 }
 
 function collectionWarning(h, lang) {
@@ -327,6 +338,7 @@ export function start(orca, run = cli) {
     dirty = false,
     revision = 0;
   const history = new Map(),
+    streaks = new Map(),
     baselines = new WeakMap(),
     triage = new Map(),
     sending = new Set(),
@@ -376,9 +388,10 @@ export function start(orca, run = cli) {
       reconcile(r, { op: action || "clear" });
     if (!action) reconcile(r);
     const snoozed = triage.get(r.key)?.snoozedUntil > now;
-    const title =
-      configured &&
-      notice(r, s, old, settings, now, baseline || !!action || snoozed, lang());
+    // A missing item can mask an active dispatch or a request. Do not
+    // spend the cooldown on a speculative interruption or completion.
+    const silent = baseline || !!action || snoozed || (r.itemsUnknown && s.bucket !== "needs_you");
+    const title = configured && notice(r, s, old, settings, now, silent, lang());
     history.set(r.key, { ...s, notified: title ? now : old?.notified });
     if (title) {
       const { signal } = configured;
@@ -512,8 +525,9 @@ export function start(orca, run = cli) {
         translate(warning),
         translate(filterWarning),
         translate(storageWarning),
-        ...visible.flatMap((h) => (h.alerts || []).map(({ name, input, conflict }) =>
-          [machine(h.env, lang()), name, translate(conflict ? "itemOwnerMismatch" : "missingHome").replace("{n}", input.count),
+        ...visible.flatMap((h) => (h.alerts || []).map(({ name, input, conflict, unidentified }) =>
+          [machine(h.env, lang()), name, translate(conflict ? "itemOwnerMismatch" :
+            unidentified ? "unidentifiedInput" : "missingHome").replace("{n}", input.count),
             truncate(input.text, 88)].filter(Boolean).join(" · "),
         )),
         ...visible.map(h => collectionWarning(h, lang())),
@@ -573,7 +587,7 @@ export function start(orca, run = cli) {
               translate(h.names.length === 1 ? "oneBot" : "bot") +
               " · " +
               (h.online
-                ? translate("online")
+                ? translate(h.partial ? "verifying" : "online")
                 : h.error
                   ? translate("unreachable")
                   : translate("connecting")),
@@ -598,8 +612,10 @@ export function start(orca, run = cli) {
       const h = hosts.find((x) => x.envId === result.envId);
       if (!h || disposed || !configured) return;
       if (result.online) {
+        // mergeRows appends inferred and previously visible names.
+        const listed = result.names.length, failed = result.failedBots.length;
         const keys = mergeRows(h, result, history);
-        trackFailures(h, result);
+        trackFailures(streaks, result, listed, failed);
         if (!result.partial) {
           for (const map of [history, triage])
             if (pruneMissing(map, h.envId, keys, result.at)) dirty = true;
@@ -654,6 +670,8 @@ export function start(orca, run = cli) {
         alias: entry?.alias,
         owners: prior?.owners ?? new Map(),
         names: prior?.names ?? [],
+        alerts: prior?.alerts ?? [],
+        diagnostics: prior?.diagnostics,
         rows: prior?.rows.map((r) => ({ ...r, env })) ?? [],
         lifetime: new AbortController(),
       };
@@ -698,7 +716,10 @@ export function start(orca, run = cli) {
             // Scope and settings can hide a machine without unpairing it.
             const paired = new Set(candidate.map(e => e.id));
             for (const previous of list)
-              if (!paired.has(previous.id)) poll.forget(previous.id);
+              if (!paired.has(previous.id)) {
+                poll.forget(previous.id);
+                streaks.delete(previous.id);
+              }
             list = candidate;
             last = Date.now();
             discoveryFailed = false;
@@ -854,13 +875,13 @@ export function start(orca, run = cli) {
           (x) => sessionId(x.orcaSessionId) === id && x.kind === "chat",
         );
         if (r.isBot) {
-          const roster = await call(
+          const roster = await poll.actionCall(
             r.envId,
             ["bot", "chats", "--bot=" + r.name],
             signal,
           );
           const chat = roster.chats.find(
-            (c) => sessionId(c.id) === id && !c.closed,
+            (c) => sessionId(c.id) === id && !c.closed && c.closedAt == null,
           );
           if (
             (roster.bot != null && roster.bot !== r.name) ||
@@ -870,6 +891,8 @@ export function start(orca, run = cli) {
             (chat.lastSaid != null && chat.lastSaid !== r.reply)
           )
             throw Error(translate("botUpdated"));
+          if (!await poll.canResume(r, roster.chats, signal).catch(() => false))
+            throw Error(translate("notSent"));
         }
         const current = resolve(key);
         if (
@@ -878,6 +901,7 @@ export function start(orca, run = cli) {
           current.ownershipUnknown ||
           !current.canSend ||
           current.isBot !== r.isBot ||
+          current.botId !== r.botId ||
           (!r.isBot && a.updatedAt !== r.agentUpdated) ||
           !["done", "idle", "failed", "interrupted"].includes(a.state) ||
           current.turn !== turn ||
@@ -995,7 +1019,7 @@ export function start(orca, run = cli) {
       const result = await closeChats(
         hosts,
         input,
-        call,
+        poll.actionCall,
         () => {
           if (!abort.aborted && configured && hosts.includes(host))
             poll(host, true);

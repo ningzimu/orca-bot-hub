@@ -1225,6 +1225,11 @@
         toastTimer;
       const rowByKey = new Map(), indexOfRow = new Map(), hostById = new Map();
       const device = r => r.envId ?? r.env;
+      // The worker also disables actions on individual unverified rows.
+      // Only call the machine offline when its own poll failed.
+      const unverified = r => (r.stale || r.statusUnknown) && hostById.get(device(r))?.online;
+      const availability = (r, offline = ui.cached) =>
+        unverified(r) ? ui.unverified : r.offline ? offline : "";
       const avatarCache = new Map();
       const avatarLoading = new Set();
       function toast(t) {
@@ -1443,11 +1448,11 @@
         const subtitle = working && [detail, worktree].find(v => v && v !== primary);
         const title = esc([label(r.env), ...new Set([primary, worktree, detail]), names[r.bucket], requestSummary(r),
           r.ownershipUnknown && ui.ownershipUnknown,
-          r.offline ? ui.cached : ""].filter(Boolean).join(" · "));
+          availability(r)].filter(Boolean).join(" · "));
         return `<div class="pawn ${r.bucket}${name.length > 6 ? " long" : ""}" data-pawn="${index}" data-key="${esc(r.key)}">
 <button class="figure" data-index="${index}" title="${title}" aria-label="${title}">
 ${portrait(r, true)}
-<span class="tag">${r.offline ? `<i title="${ui.cached}"></i>` : ""}<span><bdi>${esc(name)}</bdi></span></span>
+<span class="tag">${r.offline ? `<i title="${availability(r)}"></i>` : ""}<span><bdi>${esc(name)}</bdi></span></span>
 ${subtitle ? "<small>" + esc(subtitle) + "</small>" : ""}</button>
 ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${ui.clear}" title="${ui.clear}" data-action="clear" data-index="` + index + '">✓</button>' : ""}</div>`;
       }
@@ -1736,7 +1741,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
       }
       function sessionTree(hosts) {
         const filtering = !!(treeFilter || $("#find").value.trim());
-        const runtime = r => r.bucket === "working" && r.started && !r.statusUnknown ? " " + elapsed(r) : "";
+        const runtime = r => r.bucket === "working" && r.started && !r.offline && !r.statusUnknown ? " " + elapsed(r) : "";
         function disclosure(parts, defaultOpen = true) {
           const key = JSON.stringify([filtering, ...parts]);
           const open = treeExpansion.get(key) ?? (filtering || defaultOpen);
@@ -1745,12 +1750,12 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         function link(r, css, content) {
           const title = [r.name, titleOf(r), requestSummary(r), treeStates[r.bucket] + runtime(r),
             r.ownershipUnknown && ui.ownershipUnknown,
-            r.statusUnknown ? ui.unknownWork : r.offline && ui.cached].filter(Boolean).join(" · ");
+            availability(r)].filter(Boolean).join(" · ");
           return `<button class="${css} ${r.bucket}" data-index="${indexOfRow.get(r)}" data-key="${esc(r.key)}" title="${esc(title)}" aria-label="${esc(title)}">${content}</button>`;
         }
         const caption = title => `<span class="tree-label">${esc(title)}</span>`;
         function leaf(r) {
-          const suffix = r.statusUnknown ? ui.unverified :
+          const suffix = availability(r) ||
             (["idle", "viewed"].includes(r.bucket) ? rowTime(r) : treeStates[r.bucket] + runtime(r));
           return link(r, "leaf", signal(r.bucket) + caption(titleOf(r)) +
             `<span class="hint">${esc(suffix)}</span>`);
@@ -1796,7 +1801,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
             : '<span class="disclose" aria-hidden="true"></span>';
           const main = inlineHome
             ? link(home, "bot-link", avatar + caption(name) + signal(home.bucket) +
-                `<span class="hint">${ui.mainChat}${runtime(home)}</span>` + marks(list))
+                `<span class="hint">${availability(home) || ui.mainChat}${runtime(home)}</span>` + marks(list))
             : `<button class="bot-link" data-node="bot-main:${esc(name)}" title="${esc(name)}" aria-label="${esc(name)}" ${attrs}>${avatar}${caption(name)}${marks(list)}</button>`;
           return `<div class="tree-row" data-node="${esc(JSON.stringify([device(h), name]))}">${button}${main}</div>` +
             (open ? branch(children.map(chatNode).join("")) : "");
@@ -1825,7 +1830,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           const { open, attrs } = disclosure([device(h), bot ? "bots" : "projects"], true);
           const status = h.online ? "" : h.error ? " · " + ui.cached : " · " + ui.connecting;
           const title = label(h.env) + " · " + (bot ? ui.bot : ui.projects) + status;
-          const header = `<button class="tree-group" ${attrs} title="${esc([title, h.error].filter(Boolean).join(" · "))}">${chevron}<i class="${h.online ? "online" : ""}"></i>${caption(title)}<span class="cnt">${groups.size}</span>${open ? "" : marks(list)}</button>`;
+          const header = `<button class="tree-group" ${attrs} title="${esc([title, h.error].filter(Boolean).join(" · "))}">${chevron}<i class="${h.online && !h.partial ? "online" : ""}"></i>${caption(title)}<span class="cnt">${groups.size}</span>${open ? "" : marks(list)}</button>`;
           const entries = [...groups];
           if (bot) {
             const order = botOrder.get(device(h)) || new Map();
@@ -1880,13 +1885,14 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           if (done)
             return `<span class="t-time" data-clock="${i}">${esc(rowTime(r))}</span>`;
           if (r.snoozedUntil) {
-            const running = r.bucket === "working" && !r.statusUnknown
+            const running = r.bucket === "working" && !r.offline && !r.statusUnknown
               ? `<span class="t-status working"><i></i>${ui.running}</span> ` : "";
             return running + `<span class="t-status snoozed">⏰ <span data-clock="${i}">${esc(rowTime(r))}</span></span>`;
           }
           if (r.bucket === "needs_you")
             return `<span class="t-status needs_you"><i></i>${ui.waiting}</span>`;
-          if (r.statusUnknown) return `<span class="t-status">${ui.unverified}</span>`;
+          if (r.offline || unverified(r))
+            return `<span class="t-status">${availability(r, ui.offline)}</span>`;
           if (r.bucket === "interrupted")
             return `<span class="t-status interrupted"><i></i>${ui.interrupted}</span>`;
           if (r.bucket === "working")
@@ -1917,7 +1923,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
             r.ownershipUnknown ? ui.ownershipUnknown :
               bot ? "" : r.delegatedFrom ? ui.worker : ui.project,
             r.env !== "local" ? label(r.env) : "",
-            r.statusUnknown ? ui.unknownWork : r.offline ? ui.offline : "",
+            availability(r, ui.offline),
           ].filter(Boolean);
           const snippet = requestSummary(r) || snippetOf(r.reply || r.ask);
           const metaLine =
@@ -2014,7 +2020,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
       }
       async function openRow(r) {
         if (!canOpenRow(r)) {
-          toast(r.statusUnknown ? ui.unknownWork : r.offline ? ui.cantOpen : ui.noTarget);
+          toast(unverified(r) ? ui.unknownWork : r.offline ? ui.cantOpen : ui.noTarget);
           return;
         }
         const ticket = ++latestOpen;
@@ -2290,8 +2296,15 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         if (menu && changed(menuRow)) menu = "";
         if (ctxRow && (ctxRow.key ? changed(ctxRow) : !hostById.has(device(ctxRow)))) closeCtx();
         patch($("#summary"), summary(counts));
-        $("#live").className = data.hosts.some((h) => h.online) ? "online" : "";
-        const at = Math.max(0, ...data.hosts.map((h) => h.at || 0));
+        const selected = visibleHosts.filter(h => !env || device(h) === env);
+        const live = $("#live");
+        const health = selected.some(h => h.online === false)
+          ? (selected.some(h => h.online) ? "barOffline" : "offline") :
+          !selected.length || selected.some(h => h.online == null) ? "connecting" :
+          selected.some(h => h.partial) ? "verifying" : "online";
+        live.title = ui[health];
+        live.className = health === "online" ? "online" : "";
+        const at = Math.max(0, ...selected.map(h => h.at || 0));
         $("#stamp").textContent = at
           ? new Date(at).toLocaleTimeString(lang, {hourCycle:"h23",hour:"2-digit",minute:"2-digit",second:"2-digit"})
           : "…";
