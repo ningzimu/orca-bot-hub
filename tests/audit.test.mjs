@@ -3036,3 +3036,138 @@ test("R2-P1-2 a pending completion expires on a changed turn, a read or a confir
     assert.deepEqual(f.notices().map(n => n.title), change === "request" ? ["A · 待拍板"] : [], change);
   }
 });
+
+async function assertCloseProtected(f) {
+  const result = await f.rpc["bot.closeChats"]({
+    envId: "local", botName: "A", chatIds: [side.id], activity: [side.lastActivityAt],
+  });
+  assert.equal(result.closedCount, 0);
+  assert.ok(!f.calls.some(({ args }) => args[2] === "close"));
+  await flush();
+  assert.ok(f.row().closeBlocked && f.row().cleanupBlocked);
+}
+
+test("R3-P0-1 a missing tail cannot resolve the same revision of a pending request", async t => {
+  let mode = "conflict", version = 2, tailVersion = 2;
+  const item = { number: 7, chatId: side.id };
+  const f = setup(t, { intercept(_, args) {
+    if (args[2] === "close") return { bot: "A", chats: [{ chatId: side.id, status: "closed" }] };
+    if (args[1] !== "item") return;
+    if (!args.includes("--cursor=tail")) return {
+      items: [{ ...item, version, status: "done" }], nextCursor: "tail",
+    };
+    if (mode === "timeout") throw Object.assign(Error(), { code: "cliTimeout" });
+    return { items: mode === "conflict" ? [{ ...item, version: tailVersion, status: "needs_you" }] : [] };
+  } });
+  await flush();
+  assert.equal(f.row().input?.count, 1);
+  mode = "timeout";
+  for (version of ["2", 1, undefined]) {
+    await f.refresh();
+    await assertCloseProtected(f);
+    assert.equal(f.row().bucket, "needs_you");
+    assert.equal(f.rpc.state().counts.needs_you, 1);
+  }
+  version = 3;
+  await f.refresh();
+  assert.ok(f.rpc.state().incomplete && !f.row().input && !f.row().closeBlocked);
+  version = 2;
+  mode = "conflict";
+  await f.refresh();
+  assert.equal(f.row().bucket, "needs_you");
+  mode = "complete";
+  await f.refresh();
+  assert.ok(!f.rpc.state().incomplete && !f.row().input && !f.row().closeBlocked);
+
+  // Even a legacy unversioned conflict cannot be resolved by losing a page.
+  version = tailVersion = undefined;
+  mode = "conflict";
+  await f.refresh();
+  mode = "timeout";
+  await f.refresh();
+  assert.equal(f.row().bucket, "needs_you");
+});
+
+test("R3-P1-1 an active dispatch beats a conflicting terminal item in either page order", async t => {
+  for (const reverse of [false, true]) {
+    const item = { number: 7, version: 2, chatId: side.id };
+    const records = [
+      { ...item, status: "done" },
+      { ...item, status: "working", links: [{ kind: "dispatch", latest: "run" }] },
+    ];
+    if (reverse) records.reverse();
+    const f = setup(t, { intercept(_, args) {
+      if (args[1] === "item") return args.includes("--cursor=tail")
+        ? { items: [records[1]] } : { items: [records[0]], nextCursor: "tail" };
+      if (args[1] === "worker-list") return { workers: [{ dispatchId: "run", liveness: "live" }] };
+      if (args[2] === "close") return { bot: "A", chats: [{ chatId: side.id, status: "closed" }] };
+    } });
+    await flush();
+    await assertCloseProtected(f);
+    assert.equal(f.row().bucket, "working");
+    assert.ok(f.rpc.state().incomplete && !f.row().canSend);
+    records.find(r => r.status === "done").version++;
+    await f.refresh();
+    assert.ok(!f.rpc.state().incomplete && !f.row().closeBlocked);
+  }
+});
+
+test("R3-P1-2 a missing dispatch locks actions without masking a verified run or its completion", async t => {
+  for (const active of ["working", "running", "in_progress"]) {
+    let state = "idle";
+    const f = setup(t, {
+      chats: [{ ...side, unread: false }],
+      intercept(_, args) {
+        if (args[0] === "agent") return { agents: [{ orcaSessionId: side.id, kind: "chat", state }] };
+        if (args[1] === "item" && state === active) return { items: [
+          { uid: "job", status: "working", chatId: side.id, links: [{ kind: "dispatch", ref: "run" }] },
+        ] };
+      },
+    });
+    await flush();
+    assert.equal(f.row().bucket, "idle");
+    state = active;
+    await f.refresh();
+    assert.equal(f.row().bucket, "working");
+    assert.equal(f.rpc.state().counts.working, 1);
+    assert.ok(f.row().dispatchUnknown && f.row().statusUnknown && f.row().closeBlocked);
+    await assertReadOnly(f, f.row());
+    await flush();
+    assert.equal(f.notices().length, 0);
+    state = "done";
+    await f.refresh();
+    await f.refresh();
+    assert.deepEqual(f.notices().map(n => n.title), ["A · 完成"]);
+  }
+});
+
+test("R3-P1-3 a cancelled or superseded completion cannot consume the next request's cooldown", async t => {
+  for (const state of ["cancelled", "canceled", "cancellation", "stopped"]) {
+    let gap = false;
+    const f = setup(t, {
+      chats: [{ ...side, state: "working" }],
+      intercept(_, args) {
+        if (gap && args[1] === "item") throw Object.assign(Error(), { code: "cliTimeout" });
+      },
+    });
+    await flush();
+    f.chats[0].state = "done";
+    gap = true;
+    await f.refresh();
+    const turn = f.row().turn;
+    assert.equal(f.notices().length, 0);
+    f.chats[0].state = state;
+    if (state === "canceled") {
+      // A cancellation seen during the gap must discard the pending notice.
+      await f.refresh();
+      f.chats[0].state = "done";
+    }
+    gap = false;
+    await f.refresh();
+    assert.equal(f.row().turn, turn);
+    assert.deepEqual(f.notices(), [], state);
+    f.chats[0].state = "needs_you";
+    await f.refresh();
+    assert.deepEqual(f.notices().map(n => n.title), ["A · 待拍板"]);
+  }
+});

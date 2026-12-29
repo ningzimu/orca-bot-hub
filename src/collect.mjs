@@ -425,25 +425,40 @@ export function collector(
       ? [envId, "id", bot.id] : [envId, "name", bot.name],
   );
   const version = item => Number(item.version ?? -1);
+  // The same precedence applies within a page walk and across incomplete
+  // polls. Keep a question first, then evidence of an unsettled dispatch.
+  function signalPriority(i) {
+    if (requestsInput(i)) return 2;
+    if (i.closedAt != null || !["working", "in_progress"].includes(i.status) ||
+        !Array.isArray(i.links)) return 0;
+    return i.links.some(l => l?.kind === "dispatch" && l.settledAt == null) ? 1 : 0;
+  }
   function retainRequests(key, bot, partial) {
     const prior = partial ? unresolved.get(key) : null;
     if (prior) {
       const seen = new Map(bot.items.map((i, index) => [itemId(i), index]));
       for (const i of prior.requests) {
         const index = seen.get(itemId(i));
-        if (index == null) bot.items.push(i);
-        else if (version(bot.items[index]) < version(i)) bot.items[index] = i;
+        if (index == null) {
+          bot.items.push(i);
+          continue;
+        }
+        const current = bot.items[index];
+        // A complete legacy list may have no versions. After a conflicting
+        // read even those signals need a complete walk or a newer revision.
+        if (version(current) > version(i)) continue;
+        if (version(current) < version(i) ||
+            ((i.version != null || prior.partial) && signalPriority(i) > signalPriority(current)))
+          bot.items[index] = i;
       }
     }
-    const requests = bot.items.filter(i => requestsInput(i) ||
-      (i.closedAt == null && ["working", "in_progress"].includes(i.status) &&
-        Array.isArray(i.links) && i.links.some(l => l?.kind === "dispatch" && l.settledAt == null)));
+    const requests = bot.items.filter(signalPriority);
     // Keep only counts for unidentifiable and conflicting requests. A
     // missing page cannot clear a warning or transfer ownership.
     const conflicts = bot.conflicts.length || prior?.conflicts || 0;
     const unidentified = bot.unidentified || prior?.unidentified || 0;
     if (requests.length || conflicts || unidentified)
-      unresolved.set(key, { requests, conflicts, unidentified });
+      unresolved.set(key, { requests, conflicts, unidentified, partial });
     else unresolved.delete(key);
   }
   // Refresh the oldest half early on large rosters. Count expired entries
@@ -579,7 +594,7 @@ export function collector(
             if (version(row) < version(previous)) continue;
           }
           partial = true;
-          if (bot && requestsInput(row)) values.set(id, row);
+          if (bot && signalPriority(row) > signalPriority(previous)) values.set(id, row);
         }
         cursor = page.nextCursor;
         const continuing = typeof cursor === "string" && cursor.trim() !== "";

@@ -71,10 +71,13 @@ export function cleanupBlocked(r) {
 const runtimeRequest = state =>
   ["waiting", "blocked", "permission", "needs_you", "needs-you"].includes(state);
 
-// A missing dispatch leaves actions locked, but cannot hide a confirmed
-// request from the chat itself.
+const runtimeWorking = state => ["working", "running", "in_progress"].includes(state);
+
+// An unverified dispatch locks actions without masking positive runtime
+// evidence. An incomplete chat roster still takes precedence.
 export function keepPriorStatus(r) {
-  return r.stale || (r.statusUnknown && !(r.dispatchUnknown && runtimeRequest(r.state)));
+  const confirmed = r.dispatchUnknown && (runtimeRequest(r.state) || runtimeWorking(r.state));
+  return r.stale || (r.statusUnknown && !confirmed);
 }
 
 export function transition(r, old = {}, now = Date.now(), action) {
@@ -97,6 +100,17 @@ export function transition(r, old = {}, now = Date.now(), action) {
   };
 }
 
+function visibleReply(r) {
+  const message = String(r.reply ?? "").trim();
+  if (message === "NO_REPLY" ||
+      ["cancellation", "cancelled", "canceled"].includes(r.outcome) ||
+      ["cancellation", "cancelled", "canceled"].includes(r.state)) return null;
+  return message;
+}
+function visibleCompletion(r, message = visibleReply(r)) {
+  return message !== null && ["done", "completed", "idle"].includes(r.state);
+}
+
 function chatTransition(r, old, now, action) {
   const reply = hash(r.reply || "");
   const turn = hash([r.ask, r.reply, r.outcome, r.interrupted, r.version, r.updated]);
@@ -107,27 +121,18 @@ function chatTransition(r, old, now, action) {
     old.dismissed &&
     old.bucket !== "working" &&
     (!failed || old.failed !== false);
-  const message = String(r.reply ?? "").trim();
-  const visible =
-    message !== "NO_REPLY" &&
-    !["cancellation", "cancelled", "canceled"].includes(r.outcome) &&
-    !["cancellation", "cancelled", "canceled"].includes(r.state);
-  const finished =
-    old.bucket === "working" &&
-    ["done", "completed", "idle"].includes(r.state) &&
-    visible;
+  const message = visibleReply(r);
+  const finished = old.bucket === "working" && visibleCompletion(r, message);
   let bucket = "idle",
     viewedAt = old.viewedAt,
     away = r.active ? null : (old.away ?? now);
   if (failed && !dismissed) bucket = "interrupted";
   else if (runtimeRequest(r.state)) bucket = "needs_you";
-  else if (["working", "running", "in_progress"].includes(r.state))
-    bucket = "working";
+  else if (runtimeWorking(r.state)) bucket = "working";
   else if (
     !dismissed &&
     (finished ||
-      (visible &&
-        message &&
+      (message &&
         (r.unread === true ||
           (old.reply && old.reply !== reply && r.unread !== false))) ||
       ((old.bucket === "review" || old.bucket === "viewed") &&
@@ -181,7 +186,7 @@ export function notice(r, s, old, settings, now, baseline, lang = "en") {
       ? m.notificationInterrupted
       : m.notificationInput;
   if (
-    (s.finished || pending) &&
+    (s.finished || (pending && visibleCompletion(r))) &&
     ["review", "viewed"].includes(s.bucket) &&
     r.isBot &&
     !r.delegatedFrom &&
@@ -283,8 +288,7 @@ function attachSignals(bot, chats, dispatches, linked, alerts, itemOwners, worke
     for (const link of Array.isArray(i.links) ? i.links : []) {
       if (link?.kind !== "dispatch" || link.settledAt != null) continue;
       const worker = dispatches.get(link.latest || link.ref);
-      const running = worker ? liveWorker(worker) :
-        ["working", "running", "in_progress"].includes(link.state);
+      const running = worker ? liveWorker(worker) : runtimeWorking(link.state);
       // Inline state can describe a previous run. An unsettled link needs
       // its latest worker, even if the original dispatch reported failure.
       const finished = worker ? finishedWorker(worker) :
