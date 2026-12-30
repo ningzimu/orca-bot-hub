@@ -53,6 +53,11 @@ export function notificationBody(row, lang = "en", hide = false) {
   return truncate(title, 48);
 }
 
+function worktreeSelector(id) {
+  if (typeof id !== "string" || !id) return "";
+  return /^(?:identity|id|folder):/.test(id) ? id : "id:" + id;
+}
+
 // Only the originating desktop can confirm a local tab. A paired host can
 // acknowledge its own focus, or let us reveal its folder in this window.
 export async function openTarget(r, host, call, signal, lang = "en") {
@@ -97,19 +102,35 @@ export async function openTarget(r, host, call, signal, lang = "en") {
       result.chatError = e.message;
     }
     if (!remote || result.focusedRemote || !r.workspaceId) return result;
-  } else if (!remote && !r.isBot && r.terminalId) {
-    try {
-      const res = await host.call(
-        "terminal.focus",
-        {
-          terminalId: r.terminalId,
-        },
-        { signal },
-      );
-      result.focusedLocal = res?.focused === true;
-      if (result.focusedLocal) return result;
-    } catch (e) {
-      if (!r.workspaceId) throw e;
+  } else if (!r.isBot && r.terminalId) {
+    if (remote) {
+      try {
+        const res = await call(
+          r.envId ?? r.env,
+          ["terminal", "switch", "--terminal=" + r.terminalId],
+          signal,
+        );
+        signal?.throwIfAborted();
+        result.focusedRemote = res?.focus?.navigated === true;
+        if (result.focusedRemote || !r.workspaceId) return result;
+      } catch (e) {
+        signal?.throwIfAborted();
+        if (!r.workspaceId) throw e;
+      }
+    } else {
+      try {
+        const res = await host.call(
+          "terminal.focus",
+          {
+            terminalId: r.terminalId,
+          },
+          { signal },
+        );
+        result.focusedLocal = res?.focused === true;
+        if (result.focusedLocal) return result;
+      } catch (e) {
+        if (!r.workspaceId) throw e;
+      }
     }
   }
 
@@ -117,10 +138,30 @@ export async function openTarget(r, host, call, signal, lang = "en") {
   signal?.throwIfAborted();
   const workspaceId = r.workspaceId;
   if (!workspaceId) throw Error(m.noTarget);
-  const res = await host.call("workspace.open", { workspaceId }, { signal });
-  if (res?.opened !== true) throw Error(m.workspaceFailed);
-  result.workspaceOpened = true;
-  return result;
+  if (remote && !r.isBot && !workspaceId.startsWith("folder:")) {
+    const res = await call(
+      r.envId ?? r.env,
+      ["worktree", "activate", "--worktree=" + worktreeSelector(workspaceId)],
+      signal,
+    );
+    signal?.throwIfAborted();
+    if (res?.activated !== true) throw Error(m.workspaceFailed);
+    result.focusedRemote =
+      res.hostWindow !== "none" && res.hostWindow !== "unavailable";
+    return result;
+  }
+  try {
+    const res = await host.call("workspace.open", { workspaceId }, { signal });
+    if (res?.opened !== true) throw Error(m.workspaceFailed);
+    result.workspaceOpened = true;
+    return result;
+  } catch (e) {
+    signal?.throwIfAborted();
+    // A paired bot chat already opened remotely should not fail just because
+    // its folder workspace is not mirrored in the local Orca window.
+    if (remote && result.chatOpened) return result;
+    throw e;
+  }
 }
 
 let active;

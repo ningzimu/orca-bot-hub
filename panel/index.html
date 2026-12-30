@@ -1985,7 +1985,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
           if (before.size && before.get(key) !== y) locks.set(key, now + 500);
       }
       const canOpenRow = (r) =>
-        !r.offline && !!(r.isBot || r.chatId || r.workspaceId || (r.env === "local" && r.terminalId));
+        !r.offline && !!(r.isBot || r.chatId || r.workspaceId || r.terminalId);
       let ctxRow = null, returnFocus;
       function closeCtx() {
         ctxRow = null;
@@ -2025,17 +2025,17 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         }
         const ticket = ++latestOpen;
         pendingOpen = ticket;
-        const remoteBot = r.env !== "local" && r.isBot;
+        const remoteRow = r.env !== "local";
         const prior = highlighted;
         highlight(r.key);
-        preview(remoteBot ? r : null, ui.switching);
+        preview(remoteRow ? r : null, ui.switching);
         $("#toast").hidden = true;
         try {
           const res = await act(r, "open", {ticket});
           if (ticket !== latestOpen || !res) return;
           if (res.focusedLocal) {
             if (r.bucket === "review") act(r, "view").catch(() => {});
-          } else if (remoteBot) {
+          } else if (remoteRow) {
             const where = res.workspaceOpened ? format(ui.switched,{name:r.name}) :
               res.focusedRemote ? format(ui.focused,{name:r.name}) : ui.unconfirmed;
             const hint = res.chatId ? ui.switchHint + " · " + res.chatId.slice(0, 8) : "";
@@ -2047,7 +2047,7 @@ ${["review", "viewed"].includes(r.bucket) ? `<button class="tick" aria-label="${
         } catch (e) {
           if (ticket !== latestOpen) return;
           highlight(prior);
-          if (remoteBot) preview(r, e.message);
+          if (remoteRow) preview(r, e.message);
           else toast(e.message);
         } finally {
           if (pendingOpen === ticket) pendingOpen = null;

@@ -699,6 +699,32 @@ test("only confirmed local focus marks reviewed, partial jumps explain the targe
   assert.equal(run("sent.at(-2).key"), run("target.key"));
 });
 
+test("paired project sessions show remote focus status in the preview bar without a bot chat hint", async () => {
+  const { run } = inboxContext();
+  run(`
+    const target = {
+      ...model.rows[1],
+      isBot: false,
+      env: "node-a",
+      name: "demo-repo",
+      title: "task",
+      reply: "done",
+      workspaceId: "repo-1::/srv/demo-repo",
+    };
+    let receipt = { remote: true, focusedRemote: true, focusedLocal: false, workspaceOpened: false, chatId: "" };
+    api.request = async () => receipt;
+  `);
+  await run("openRow(target)");
+  assert.equal(run("$('#preview').hidden"), false);
+  assert.match(run("$('#preview').innerHTML"), /demo-repo.*task[\s\S]*远端已聚焦 demo-repo/);
+  assert.doesNotMatch(run("$('#preview').innerHTML"), /跨机子聊可在顶栏切换/);
+  assert.equal(run("$('#toast').hidden"), true);
+
+  await run("receipt.focusedRemote = false; openRow(target)");
+  assert.match(run("$('#preview').innerHTML"), /本机未确认切换/);
+  assert.equal(run("$('#toast').hidden"), true);
+});
+
 test("rapid clicks dispatch immediately and stale replies cannot replace the highlight or preview", async () => {
   const { run } = inboxContext();
   run(`

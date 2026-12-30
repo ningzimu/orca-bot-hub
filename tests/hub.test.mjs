@@ -933,6 +933,88 @@ test("paired chat opens first, then falls back exactly once to its raw folder", 
   }
 });
 
+test("paired bot chat keeps chatOpened when local folder mirror is unavailable", async () => {
+  const events = [];
+  const res = await openTarget(
+    { ...root, env: "node-a", envId: "env-a", workspaceId: "folder:remote-bot" },
+    {
+      async call(name, args) {
+        events.push([name, args]);
+        throw Error("This window does not list that folder.");
+      },
+    },
+    async (env, args) => {
+      events.push([env, ...args]);
+      return { chatId: "a", bot: "Bot", focused: false };
+    },
+  );
+  assert.deepEqual(events, [
+    ["env-a", "bot", "chats", "open", "a", "--bot=Bot", "--focus"],
+    ["workspace.open", { workspaceId: "folder:remote-bot" }],
+  ]);
+  assert.equal(res.chatOpened, true);
+  assert.equal(res.focusedRemote, false);
+  assert.equal(res.workspaceOpened, false);
+});
+
+test("paired project sessions activate on their paired host without calling local workspace.open", async () => {
+  const calls = [];
+  const noLocalHost = {
+    async call(method) {
+      assert.fail("unexpected local host call: " + method);
+    },
+  };
+  const chatRow = {
+    env: "node-a",
+    envId: "env-a",
+    isBot: false,
+    id: "session-1",
+    name: "demo-repo",
+    workspaceId: "repo-1::/srv/demo-repo",
+    terminalId: null,
+  };
+  const requested = await openTarget(chatRow, noLocalHost, async (env, args) => {
+    calls.push([env, ...args]);
+    return { activated: true, hostWindow: "requested" };
+  });
+  assert.equal(requested.focusedRemote, true);
+  assert.equal(requested.focusedLocal, false);
+  assert.equal(requested.workspaceOpened, false);
+
+  const headless = await openTarget(
+    { ...chatRow, workspaceId: "identity:wt2:remote:1" },
+    noLocalHost,
+    async (env, args) => {
+      calls.push([env, ...args]);
+      return { activated: true, hostWindow: "none" };
+    },
+  );
+  assert.equal(headless.focusedRemote, false);
+  assert.equal(headless.workspaceOpened, false);
+
+  const termRow = { ...chatRow, terminalId: "term_remote_1" };
+  const switched = await openTarget(termRow, noLocalHost, async (env, args) => {
+    calls.push([env, ...args]);
+    return { focus: { navigated: true } };
+  });
+  assert.equal(switched.focusedRemote, true);
+
+  const fallback = await openTarget(termRow, noLocalHost, async (env, args) => {
+    calls.push([env, ...args]);
+    if (args[0] === "terminal") return { focus: { navigated: false } };
+    return { activated: true, hostWindow: "requested" };
+  });
+  assert.equal(fallback.focusedRemote, true);
+
+  assert.deepEqual(calls, [
+    ["env-a", "worktree", "activate", "--worktree=id:repo-1::/srv/demo-repo"],
+    ["env-a", "worktree", "activate", "--worktree=identity:wt2:remote:1"],
+    ["env-a", "terminal", "switch", "--terminal=term_remote_1"],
+    ["env-a", "terminal", "switch", "--terminal=term_remote_1"],
+    ["env-a", "worktree", "activate", "--worktree=id:repo-1::/srv/demo-repo"],
+  ]);
+});
+
 test("a superseded paired reply cannot steal the new workspace", async () => {
   const control = new AbortController();
   const calls = [];
